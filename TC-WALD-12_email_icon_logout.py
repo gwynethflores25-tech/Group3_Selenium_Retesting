@@ -1,3 +1,7 @@
+import csv
+import time
+from collections import Counter
+from datetime import datetime
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -9,11 +13,12 @@ from selenium.common.exceptions import (
     ElementNotInteractableException,
     StaleElementReferenceException,
 )
-import time
 
 # ==========================================
 # TC 12 - SCENARIO 5: SEND AN EMAIL (USING SAVED TEMPLATE) + VERIFY EXACT SENT EMAIL
 # ==========================================
+
+TEST_ID = "TC_WALD_12"
 
 EMAIL = "delacruzjohncarlo313@gmail.com"
 PASSWORD = "ABCabc123!"
@@ -24,8 +29,91 @@ WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 TARGET_SUBJECT = "Bulk Steel Supply & Priority Delivery Offer"
 
 # ==========================================
+# TEST RECEIPT HELPERS
+# ==========================================
+
+CHECK_NAMES = [
+    "Login",
+    "Sent Emails Baseline",
+    "Leads Page",
+    "Search Lead",
+    "Email Modal",
+    "Subject Template",
+    "Send Email",
+    "New Sent Email Found",
+    "Sent Email Content",
+]
+
+results = []
+
+
+def record(name, status, detail=""):
+    results.append((name, status, detail))
+    print(f"[{status.upper()}] {name}" + (f" - {detail}" if detail else ""))
+
+
+def run_check(name, action):
+    try:
+        action()
+        record(name, "Passed")
+        return True
+    except Exception as error:
+        reason = type(error).__name__
+        message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+        record(name, "Failed", f"{reason}: {message}" if message else reason)
+        try:
+            driver.save_screenshot("tc12_scenario5_error.png")
+        except Exception:
+            pass
+        return False
+
+
+def print_receipt(started_at):
+    elapsed = time.time() - started_at
+    done = {name for name, _, _ in results}
+    for name in CHECK_NAMES:
+        if name not in done:
+            results.append((name, "Skipped", "Not run because an earlier check failed"))
+
+    passed = sum(1 for _, s, _ in results if s == "Passed")
+    failed = sum(1 for _, s, _ in results if s == "Failed")
+    skipped = sum(1 for _, s, _ in results if s == "Skipped")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_name = f"{TEST_ID}_Report_{stamp}.csv"
+
+    with open(csv_name, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Test ID", "Check", "Status", "Detail"])
+        for name, status, detail in results:
+            writer.writerow([TEST_ID, name, status, detail])
+
+    line = "=" * 42
+    print()
+    print(line)
+    print("TEST RECEIPTS")
+    print(line)
+    for name, status, _ in results:
+        print(f"{status}: {name}")
+    print()
+    print(line)
+    print(f"COMPLETED IN: {elapsed:.1f}s")
+    print(line)
+    print(f"Total Checks: {len(results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Skipped: {skipped}")
+    print(f"CSV Report: {csv_name}")
+    print(line)
+    print(f"OVERALL RESULT: {'PASSED' if failed == 0 and skipped == 0 else 'FAILED'}")
+    print(line)
+
+
+# ==========================================
 # CONFIGURE CHROME
 # ==========================================
+
+started_at = time.time()
 
 options = webdriver.ChromeOptions()
 options.add_argument("--start-maximized")
@@ -267,6 +355,25 @@ def set_search_query(query):
     retry_transient(_search)
 
 
+def clear_search():
+    def _clear():
+        wait_for_backdrop_clear(timeout=3)
+        search_boxes = driver.find_elements(By.CSS_SELECTOR, 'input[placeholder*="Search" i]')
+        if search_boxes:
+            box = search_boxes[0]
+            try:
+                safe_click(box)
+                box.clear()
+                box.send_keys(Keys.CONTROL, "a")
+                box.send_keys(Keys.BACKSPACE)
+            except Exception:
+                _set_dom_value_js(box, "")
+    try:
+        retry_transient(_clear)
+    except Exception:
+        pass
+
+
 def wait_for_send_outcome(timeout=12):
     phrases = ["email sent", "successfully sent", "sent successfully"]
 
@@ -363,81 +470,76 @@ def get_row_eye_button(row):
     return None
 
 
-def find_exact_sent_email_eye_button(lead_name, to_email, expected_subject, expected_body):
-    lead_l = (lead_name or "").strip().lower()
-    to_l = (to_email or "").strip().lower()
-    subj_l = (expected_subject or "").strip().lower()
-    subj_prefix = subj_l[:30]
-    body_prefix = (expected_body or "").strip().lower()[:45]
+def normalize_text(value):
+    return " ".join((value or "").split()).strip().lower()
 
+
+def snapshot_email_rows():
+    snapshot = []
     rows = driver.find_elements(By.XPATH, "//*[@role='row'] | //tbody//tr")
-
-    # Pass 1: Strict match on recipient/lead AND subject (or body prefix)
-    for r in reversed(rows):
+    for r in rows:
         try:
             if not r.is_displayed():
                 continue
-            txt = (r.text or "").lower()
-            has_target = (lead_l and lead_l in txt) or (to_l and to_l in txt)
-            has_content = (subj_prefix and subj_prefix in txt) or (
-                body_prefix and body_prefix in txt
-            )
-            if has_target and has_content:
-                btn = get_row_eye_button(r)
-                if btn is not None:
-                    return btn
+            txt = normalize_text(r.text)
+            if txt and get_row_eye_button(r) is not None:
+                snapshot.append(txt)
         except StaleElementReferenceException:
             continue
+    return snapshot
 
-    # Pass 2: Match on subject or body prefix for the sent email
-    for r in reversed(rows):
+
+def find_new_sent_email_eye_button(baseline, search_query, expected_subject, expected_body):
+    remaining = Counter(baseline)
+    subj_prefix = normalize_text(expected_subject)[:30]
+    body_prefix = normalize_text(expected_body)[:45]
+
+    new_rows = []
+    rows = driver.find_elements(By.XPATH, "//*[@role='row'] | //tbody//tr")
+    for r in rows:
         try:
             if not r.is_displayed():
                 continue
-            txt = (r.text or "").lower()
-            if (subj_prefix and subj_prefix in txt) or (
-                body_prefix and body_prefix in txt
-            ):
-                btn = get_row_eye_button(r)
-                if btn is not None:
-                    return btn
+            txt = normalize_text(r.text)
+            if not txt:
+                continue
+            btn = get_row_eye_button(r)
+            if btn is None:
+                continue
+            if remaining[txt] > 0:
+                remaining[txt] -= 1
+                continue
+            new_rows.append((txt, btn))
         except StaleElementReferenceException:
             continue
+
+    for txt, btn in new_rows:
+        if (subj_prefix and subj_prefix in txt) or (body_prefix and body_prefix in txt):
+            return btn
+
+    if len(new_rows) == 1:
+        return new_rows[0][1]
 
     return None
 
 
-def verify_exact_sent_email(lead_name, to_email, expected_subject, expected_body):
-    # Filter by lead name or recipient email first
-    for query in [lead_name, to_email]:
-        if not query:
-            continue
+def wait_for_new_sent_email(baseline, search_query, expected_subject, expected_body, timeout=25):
+    end_time = time.time() + timeout
+    while time.time() < end_time:
         try:
-            set_search_query(query)
-            time.sleep(0.6)
+            # Search using the recipient email or subject after sending
+            set_search_query(search_query)
+            time.sleep(1)
         except Exception:
             pass
-        eye_btn = find_exact_sent_email_eye_button(
-            lead_name, to_email, expected_subject, expected_body
-        )
-        if eye_btn is not None:
-            break
-    else:
-        try:
-            set_search_query("")
-            time.sleep(0.6)
-        except Exception:
-            pass
-        eye_btn = find_exact_sent_email_eye_button(
-            lead_name, to_email, expected_subject, expected_body
-        )
+        btn = find_new_sent_email_eye_button(baseline, search_query, expected_subject, expected_body)
+        if btn is not None:
+            return btn
+        time.sleep(1.5)
+    return None
 
-    if eye_btn is None:
-        raise Exception(
-            f"Could not find the sent email row for {lead_name!r} / {to_email!r} "
-            f"with subject {expected_subject!r} on /AgentEmails."
-        )
 
+def verify_sent_email_preview(eye_btn, to_email, expected_subject, expected_body):
     retry_transient(lambda: safe_click(eye_btn))
     time.sleep(0.6)
 
@@ -467,15 +569,13 @@ def verify_exact_sent_email(lead_name, to_email, expected_subject, expected_body
 
 
 # ==========================================
-# MAIN TEST EXECUTION
+# CHECK FUNCTIONS
 # ==========================================
 
-try:
-    print("\n==========================================")
-    print("TC 12 - SCENARIO 5: SEND AN EMAIL (TEMPLATE)")
-    print("==========================================")
+ctx = {}
 
-    # 1. OPEN LOGIN & LOG IN
+
+def check_login():
     print("\n1. Opening application and logging in...")
     driver.get(WEBSITE)
     wait.until(
@@ -488,8 +588,18 @@ try:
     )
     print("Login successful.")
 
-    # 2. GO TO LEADS -> SEARCH LEAD -> OPEN SEND AN EMAIL MODAL
-    print(f"\n2. Going to Leads and opening email modal for {LEAD_NAME!r}...")
+
+def check_baseline():
+    print("\n2. Recording existing emails on /AgentEmails before sending...")
+    open_email_section_only()
+    clear_search()
+    time.sleep(1)
+    ctx["baseline"] = snapshot_email_rows()
+    print(f"Existing email rows: {len(ctx['baseline'])}")
+
+
+def check_leads_page():
+    print("\n3. Going to Leads...")
     wait_for_backdrop_clear(timeout=3)
     retry_transient(
         lambda: safe_click(
@@ -504,13 +614,19 @@ try:
         )
     )
 
+
+def check_search_lead():
     set_search_query(LEAD_NAME)
     target_row_xpath = (
         f"//*[@role='row' and .//*[normalize-space()={xpath_literal(LEAD_NAME)}]]"
     )
-    target_row = wait.until(
+    ctx["target_row"] = wait.until(
         EC.visibility_of_element_located((By.XPATH, target_row_xpath))
     )
+
+
+def check_email_modal():
+    target_row = ctx["target_row"]
 
     def _open_email_from_row():
         email_btn = None
@@ -536,23 +652,26 @@ try:
         safe_click(email_btn)
 
     retry_transient(_open_email_from_row)
-    modal = wait.until(lambda d: get_email_modal())
+    ctx["modal"] = wait.until(lambda d: get_email_modal())
 
-    # 3. FROM -> TO -> SUBJECT TEMPLATE (USES TEMPLATE MESSAGE AS-IS)
-    print("\n3. Checking From/To and selecting Subject template...")
-    from_val = get_labeled_value(modal, "From")
-    to_val = get_labeled_value(modal, "To")
-    print(f"From: {from_val!r} | To: {to_val!r}")
+    print("\nChecking From/To...")
+    from_val = get_labeled_value(ctx["modal"], "From")
+    ctx["to_val"] = get_labeled_value(ctx["modal"], "To")
+    print(f"From: {from_val!r} | To: {ctx['to_val']!r}")
 
-    selected_subject = select_template_subject(TARGET_SUBJECT)
+
+def check_subject_template():
+    print("\nSelecting Subject template...")
+    ctx["selected_subject"] = select_template_subject(TARGET_SUBJECT)
     modal = wait.until(lambda d: get_email_modal())
     body_field = get_message_textarea(modal)
     short_wait.until(lambda d: bool((body_field.get_attribute("value") or "").strip()))
-    final_body = body_field.get_attribute("value") or ""
-    print(f"Subject: {selected_subject!r}")
+    ctx["final_body"] = body_field.get_attribute("value") or ""
+    print(f"Subject: {ctx['selected_subject']!r}")
     print("Template body loaded without overwrite.")
 
-    # 4. SEND EMAIL
+
+def check_send_email():
     print("\n4. Clicking Send...")
 
     def _click_send():
@@ -573,38 +692,61 @@ try:
     retry_transient(_click_send)
     outcome = wait_for_send_outcome(timeout=12)
     print("Send outcome:", outcome)
+    if outcome == "proceeding":
+        raise Exception("No send confirmation: the Send An Email modal is still open.")
 
-    # 5. GO TO /AgentEmails -> FIND EXACT SENT EMAIL -> CLICK VisibilityIcon EYE BUTTON
+
+def check_new_sent_email_found():
     print(
-        f"\n5. Navigating to /AgentEmails and verifying the exact email sent "
-        f"to {to_val!r} ({LEAD_NAME!r}) via VisibilityIcon..."
+        f"\n5. Navigating to /AgentEmails, searching for the sent email "
+        f"to {ctx['to_val']!r}..."
     )
     open_email_section_only()
-    rec_ok, subj_ok, body_ok = verify_exact_sent_email(
-        LEAD_NAME, to_val, selected_subject, final_body
+    # Search for the recipient email or subject to locate the newly sent email row
+    search_term = ctx["to_val"] if ctx["to_val"] else ctx["selected_subject"]
+    ctx["eye_btn"] = wait_for_new_sent_email(
+        ctx["baseline"], search_term, ctx["selected_subject"], ctx["final_body"]
+    )
+    if ctx["eye_btn"] is None:
+        raise Exception(
+            f"No new email row appeared after searching for {search_term!r}."
+        )
+
+
+def check_sent_email_content():
+    rec_ok, subj_ok, body_ok = verify_sent_email_preview(
+        ctx["eye_btn"], ctx["to_val"], ctx["selected_subject"], ctx["final_body"]
     )
     print(
-        f"Exact sent email verified -> Recipient: {rec_ok}, Subject: {subj_ok}, Body: {body_ok}"
+        f"Sent email verified -> Recipient: {rec_ok}, Subject: {subj_ok}, Body: {body_ok}"
     )
+
+
+# ==========================================
+# MAIN TEST EXECUTION
+# ==========================================
+
+steps = [
+    ("Login", check_login),
+    ("Sent Emails Baseline", check_baseline),
+    ("Leads Page", check_leads_page),
+    ("Search Lead", check_search_lead),
+    ("Email Modal", check_email_modal),
+    ("Subject Template", check_subject_template),
+    ("Send Email", check_send_email),
+    ("New Sent Email Found", check_new_sent_email_found),
+    ("Sent Email Content", check_sent_email_content),
+]
+
+try:
     print("\n==========================================")
-    print("TC 12 - SCENARIO 5 COMPLETED SUCCESSFULLY")
+    print("TC 12 - SCENARIO 5: SEND AN EMAIL (TEMPLATE)")
     print("==========================================")
-
-except TimeoutException:
-    print("\nTC 12 - SCENARIO 5 FAILED: Timed out waiting for element.")
-    print("Current URL:", driver.current_url)
-    try:
-        driver.save_screenshot("tc12_scenario5_timeout.png")
-    except Exception:
-        pass
-
-except Exception as error:
-    print("\nTC 12 - SCENARIO 5 FAILED:", type(error).__name__, "-", error)
-    try:
-        driver.save_screenshot("tc12_scenario5_error.png")
-    except Exception:
-        pass
-
+    for step_name, step_action in steps:
+        if not run_check(step_name, step_action):
+            print("Current URL:", driver.current_url)
+            break
 finally:
+    print_receipt(started_at)
     input("\nPress Enter to close the browser...")
     driver.quit()

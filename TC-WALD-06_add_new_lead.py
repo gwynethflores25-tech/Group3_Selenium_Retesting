@@ -1,272 +1,238 @@
+import csv
+import time
+from datetime import datetime
+
 from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from selenium.common.exceptions import TimeoutException
 from selenium.common.exceptions import ElementClickInterceptedException
+from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
 
 # ==========================================
-# SCENARIO 2: ADD A NEW LEAD
+# SCENARIO 1: ADD A NEW LEAD
 # ==========================================
 
-# Replace with your test account credentials
+TEST_ID = "TC_WALD_06"  
 EMAIL = "gwynethflores25@gmail.com"
 PASSWORD = "groupthree123"
 
-# Use unique test data for each run
-LEAD_NAME = "Cadiente, Jayrich Jenzen C."
-LEAD_TYPE = "Schools"
+LEAD_NAME = "Wade, Dwayne."
+LEAD_TYPE = "Brewery"
 PHONE = "0412 345 678"
-STREET = "San Nicolas"
+STREET = "San Nicolas Street"
 CITY = "San Fernando"
 POSTCODE = "2000"
-LEAD_EMAIL = "bsit3C@gmail.com"
+LEAD_EMAIL = "wayne10@gmail.com"
 
 # ==========================================
-# STEP 1: OPEN CHROME
+# TEST RECEIPT HELPERS
 # ==========================================
 
+# Every check, in the order it runs. If one fails, the rest are marked Skipped.
+CHECK_NAMES = [
+    "Login",
+    "Add New Lead Page",
+    "Lead Name",
+    "Lead Type",
+    "Phone Number",
+    "Street Address",
+    "City",
+    "Postcode",
+    "Lead Email",
+    "Submit Form",
+    "Success Message",
+    "Leads Page",
+    "Lead Record Verified",
+]
+
+results = []  # list of (check name, status, detail)
+
+
+def record(name, status, detail=""):
+    results.append((name, status, detail))
+    print(f"[{status.upper()}] {name}" + (f" - {detail}" if detail else ""))
+
+
+def run_check(name, action):
+    """Run one check. Returns True if it passed, False if it failed."""
+    try:
+        action()
+        record(name, "Passed")
+        return True
+    except Exception as error:
+        # Keep only the first line of the error so the CSV stays readable
+        reason = type(error).__name__
+        message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+        record(name, "Failed", f"{reason}: {message}" if message else reason)
+        return False
+
+
+def print_receipt(started_at):
+    elapsed = time.time() - started_at
+    done = {name for name, _, _ in results}
+    for name in CHECK_NAMES:
+        if name not in done:
+            results.append((name, "Skipped", "Not run because an earlier check failed"))
+
+    passed = sum(1 for _, s, _ in results if s == "Passed")
+    failed = sum(1 for _, s, _ in results if s == "Failed")
+    skipped = sum(1 for _, s, _ in results if s == "Skipped")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_name = f"{TEST_ID}_Report_{stamp}.csv"
+
+    with open(csv_name, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Test ID", "Check", "Status", "Detail"])
+        for name, status, detail in results:
+            writer.writerow([TEST_ID, name, status, detail])
+
+    line = "=" * 42
+    print()
+    print(line)
+    print("TEST RECEIPTS")
+    print(line)
+    for name, status, _ in results:
+        print(f"{status}: {name}")
+    print()
+    print(line)
+    print(f"COMPLETED IN: {elapsed:.1f}s")
+    print(line)
+    print(f"Total Checks: {len(results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Skipped: {skipped}")
+    print(f"CSV Report: {csv_name}")
+    print(line)
+    print(f"OVERALL RESULT: {'PASSED' if failed == 0 and skipped == 0 else 'FAILED'}")
+    print(line)
+
+
+# ==========================================
+# OPEN CHROME
+# ==========================================
+
+started_at = time.time()
 driver = webdriver.Chrome()
 driver.maximize_window()
-
 wait = WebDriverWait(driver, 60)
 
-try:
-    print("SCENARIO 2: ADD A NEW LEAD")
-    print("-----------------------------------")
+# ==========================================
+# CHECK FUNCTIONS
+# ==========================================
 
-    # ==========================================
-    # STEP 2: OPEN THE WEBSITE
-    # ==========================================
 
+def check_login():
     driver.get("https://sortrleaddistribution-client.onrender.com/")
-    print("Website opened.")
-
-    # ==========================================
-    # STEP 3: ENTER EMAIL
-    # ==========================================
-
-    email_field = wait.until(
+    wait.until(
         EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
-    )
-    email_field.send_keys(EMAIL)
-    print("Email entered.")
-
-    # ==========================================
-    # STEP 4: ENTER PASSWORD
-    # ==========================================
-
-    password_field = wait.until(
+    ).send_keys(EMAIL)
+    wait.until(
         EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="password"]'))
-    )
-    password_field.send_keys(PASSWORD)
-    print("Password entered.")
-
-    # ==========================================
-    # STEP 5: CLICK LOG IN
-    # ==========================================
-
-    login_button = wait.until(
+    ).send_keys(PASSWORD)
+    wait.until(
         EC.element_to_be_clickable((By.XPATH, "//button[normalize-space()='Log In']"))
-    )
-    login_button.click()
-    print("Log In button clicked.")
-
-    # ==========================================
-    # STEP 6: WAIT FOR DASHBOARD
-    # ==========================================
-
+    ).click()
     wait.until(
         EC.visibility_of_element_located(
             (By.XPATH, "//*[normalize-space()='DASHBOARD']")
         )
     )
-    print("Login successful.")
 
-    # ==========================================
-    # STEP 7: OPEN ADD NEW LEAD
-    # ==========================================
 
-    add_lead_link = wait.until(
+def check_add_lead_page():
+    wait.until(
         EC.element_to_be_clickable((By.XPATH, "//*[normalize-space()='Add New Lead']"))
-    )
-    add_lead_link.click()
-    print("Add New Lead page opened.")
+    ).click()
+    wait.until(EC.visibility_of_element_located((By.NAME, "name")))
 
-    # ==========================================
-    # STEP 8: ENTER LEAD NAME
-    # ==========================================
 
-    name_field = wait.until(EC.visibility_of_element_located((By.NAME, "name")))
-    name_field.send_keys(LEAD_NAME)
-    print("Lead name entered.")
+def check_lead_name():
+    field = wait.until(EC.visibility_of_element_located((By.NAME, "name")))
+    field.send_keys(LEAD_NAME)
+    assert field.get_attribute("value"), "Lead name is still empty after typing"
 
-    # ==========================================
-    # STEP 9: SELECT LEAD TYPE
-    # ==========================================
 
-    print(f"Selecting Lead Type: {LEAD_TYPE}...")
-
-    # Locate the Material UI dropdown.
+def check_lead_type():
     type_dropdown = wait.until(
         EC.element_to_be_clickable((By.CSS_SELECTOR, '[role="combobox"]'))
     )
     type_dropdown.click()
 
-    print("Dropdown opened. Locating the requested option...")
-
-    # Locate the exact option using its data-value.
     option_locator = (By.CSS_SELECTOR, f'li[role="option"][data-value="{LEAD_TYPE}"]')
-
     type_option = wait.until(EC.visibility_of_element_located(option_locator))
-
-    # Scroll the option into the visible area of the dropdown.
     driver.execute_script(
         "arguments[0].scrollIntoView({block: 'center'});", type_option
     )
 
-    # Wait briefly for the dropdown to finish scrolling,
-    # then try a normal Selenium click first.
     try:
         wait.until(EC.element_to_be_clickable(option_locator)).click()
-
     except ElementClickInterceptedException:
-        print("Option click was intercepted. " "Trying keyboard selection...")
-
-        # Reopen the dropdown if it closed after the failed click.
+        # Fall back to keyboard selection
         type_dropdown = wait.until(
             EC.element_to_be_clickable((By.CSS_SELECTOR, '[role="combobox"]'))
         )
         type_dropdown.click()
-
-        # Select the option through the dropdown keyboard.
         type_dropdown.send_keys(LEAD_TYPE)
         type_dropdown.send_keys(Keys.ENTER)
 
-    # Verify that the selected value is Automotive.
+    # Verify the selected value
     wait.until(
         lambda d: (
             LEAD_TYPE
             in [
-                element.get_attribute("data-value")
-                for element in d.find_elements(
+                e.get_attribute("data-value")
+                for e in d.find_elements(
                     By.CSS_SELECTOR, '[role="option"][aria-selected="true"]'
                 )
             ]
             or LEAD_TYPE
             in [
-                element.get_attribute("value")
-                for element in d.find_elements(By.CSS_SELECTOR, '[role="combobox"]')
+                e.get_attribute("value")
+                for e in d.find_elements(By.CSS_SELECTOR, '[role="combobox"]')
             ]
             or any(
-                LEAD_TYPE in (element.text or "")
-                for element in d.find_elements(By.CSS_SELECTOR, '[role="combobox"]')
+                LEAD_TYPE in (e.text or "")
+                for e in d.find_elements(By.CSS_SELECTOR, '[role="combobox"]')
             )
         )
     )
 
-    print(f"[PASS] Lead type selected: {LEAD_TYPE}.")
 
-    # ==========================================
-    # STEP 10: ENTER PHONE NUMBER
-    # ==========================================
+def fill_field(name_attr, value):
+    field = wait.until(EC.visibility_of_element_located((By.NAME, name_attr)))
+    field.send_keys(value)
+    # Some inputs reformat what is typed (masks, spaces, country codes),
+    # so only confirm the field is no longer empty.
+    assert field.get_attribute("value"), f"'{name_attr}' is still empty after typing"
 
-    phone_field = wait.until(EC.visibility_of_element_located((By.NAME, "phonenumber")))
-    phone_field.send_keys(PHONE)
-    print("Phone number entered.")
 
-    # ==========================================
-    # STEP 11: ENTER STREET ADDRESS
-    # ==========================================
-
-    street_field = wait.until(
-        EC.visibility_of_element_located((By.NAME, "streetaddress"))
-    )
-    street_field.send_keys(STREET)
-    print("Street address entered.")
-
-    # ==========================================
-    # STEP 12: ENTER CITY
-    # ==========================================
-
-    city_field = wait.until(EC.visibility_of_element_located((By.NAME, "city")))
-    city_field.send_keys(CITY)
-    print("City entered.")
-
-    # ==========================================
-    # STEP 13: ENTER POSTCODE
-    # ==========================================
-
-    postcode_field = wait.until(EC.visibility_of_element_located((By.NAME, "postcode")))
-    postcode_field.send_keys(POSTCODE)
-    print("Postcode entered.")
-
-    # ==========================================
-    # STEP 14: ENTER LEAD EMAIL
-    # ==========================================
-
-    lead_email_field = wait.until(
-        EC.visibility_of_element_located((By.NAME, "emailaddress"))
-    )
-    lead_email_field.send_keys(LEAD_EMAIL)
-    print("Lead email entered.")
-
-    print("Lead form completed.")
-
-    # ==========================================
-    # STEP 15: SUBMIT THE FORM
-    # ==========================================
-
-    submit_button = wait.until(
+def check_submit():
+    wait.until(
         EC.element_to_be_clickable((By.CSS_SELECTOR, 'button[type="submit"]'))
-    )
-    submit_button.click()
-    print("Submit button clicked.")
+    ).click()
 
-    # ==========================================
-    # STEP 16: VERIFY SUCCESS MESSAGE
-    # ==========================================
 
-    print("Waiting for success message...")
-
+def check_success_message():
     wait.until(
         EC.visibility_of_element_located(
             (By.XPATH, "//*[normalize-space()='New lead added!']")
         )
     )
-
-    print("-----------------------------------")
-    print("SCENARIO 2: TEST PASSED")
-    print("Success message: New lead added!")
-    print(f"Lead created: {LEAD_NAME}")
-    print("-----------------------------------")
-
-    # ==========================================
-    # STEP 17: WAIT FOR SUCCESS POPUP TO CLOSE
-    # ==========================================
-
-    print("Waiting for success popup to close...")
-
+    # Wait for the popup to close so it does not block the next click
     wait.until(
         EC.invisibility_of_element_located(
             (By.XPATH, "//*[normalize-space()='New lead added!']")
         )
     )
-
     wait.until(
         EC.invisibility_of_element_located((By.CSS_SELECTOR, ".MuiBackdrop-root"))
     )
 
-    print("Success popup closed.")
 
-    # ==========================================
-    # STEP 18: OPEN THE LEADS PAGE
-    # ==========================================
-
-    print("Opening Leads page...")
-
-    leads_link = wait.until(
+def check_leads_page():
+    wait.until(
         EC.element_to_be_clickable(
             (
                 By.XPATH,
@@ -274,44 +240,46 @@ try:
                 "[.//*[normalize-space()='Leads']]",
             )
         )
-    )
-    leads_link.click()
-    print("Leads page opened.")
+    ).click()
 
-    # ==========================================
-    # STEP 19: VERIFY THE CREATED LEAD
-    # ==========================================
 
-    print("Searching for the new lead...")
-
+def check_lead_record():
     created_lead = wait.until(
         EC.visibility_of_element_located(
             (By.XPATH, f"//*[normalize-space()='{LEAD_NAME}']")
         )
     )
+    assert created_lead.is_displayed(), "Lead is not visible on the Leads page"
 
-    if created_lead.is_displayed():
-        print("-----------------------------------")
-        print("DATABASE RECORD CHECK: PASSED")
-        print(f"Verified lead: {LEAD_NAME}")
-        print("The lead is visible on the Leads page.")
-        print("-----------------------------------")
 
-except TimeoutException:
-    print("-----------------------------------")
-    print("SCENARIO 2: TEST FAILED")
-    print("A required element did not appear in time.")
-    print("Check the last progress message above.")
-    print("Current URL:", driver.current_url)
-    print("-----------------------------------")
+# ==========================================
+# RUN THE TEST (stops at the first failure)
+# ==========================================
 
-except Exception as error:
-    print("-----------------------------------")
-    print("SCENARIO 2: TEST FAILED")
-    print("An unexpected error occurred:")
-    print(error)
-    print("-----------------------------------")
+steps = [
+    ("Login", check_login),
+    ("Add New Lead Page", check_add_lead_page),
+    ("Lead Name", check_lead_name),
+    ("Lead Type", check_lead_type),
+    ("Phone Number", lambda: fill_field("phonenumber", PHONE)),
+    ("Street Address", lambda: fill_field("streetaddress", STREET)),
+    ("City", lambda: fill_field("city", CITY)),
+    ("Postcode", lambda: fill_field("postcode", POSTCODE)),
+    ("Lead Email", lambda: fill_field("emailaddress", LEAD_EMAIL)),
+    ("Submit Form", check_submit),
+    ("Success Message", check_success_message),
+    ("Leads Page", check_leads_page),
+    ("Lead Record Verified", check_lead_record),
+]
 
+try:
+    print("SCENARIO 1: ADD A NEW LEAD")
+    print("-----------------------------------")
+    for step_name, step_action in steps:
+        if not run_check(step_name, step_action):
+            print("Current URL:", driver.current_url)
+            break
 finally:
+    print_receipt(started_at)
     input("\nPress Enter to close the browser...")
     driver.quit()

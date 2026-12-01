@@ -25,10 +25,10 @@ URL = "https://sortrleaddistribution-client.onrender.com/"
 
 # TEST DATA
 EXPECTED_LEAD_COUNT = 10
-CALL_DISPOSITION = "Warm Lead"
-PHONE_NUMBER = "61269310073"  # Australian format: 61XXXXXXXXX
+CALL_DISPOSITION = "Callback"
+PHONE_NUMBER = "61269311073"  # Australian format: 61XXXXXXXXX
 EMAIL_ADDRESS = "testlead@example.com.au"
-REMARKS = "Updated by automated test - Warm Lead"
+REMARKS = "Updated"
 
 ZOOM_LEVEL = 0.5  # 50% browser zoom
 WAIT_FOR_ENTER = False  # Set True for interactive local debugging

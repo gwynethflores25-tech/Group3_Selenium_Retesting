@@ -33,6 +33,7 @@ FALLBACK_TO = "admin@romanoshotel.com.au"
 SAMPLE_MESSAGE = "Hello, this is an automated validation test message."
 
 results = []
+crashed = False
 modal = None
 run_start = time.perf_counter()
 
@@ -878,6 +879,9 @@ def run_step(step_name, field_label, description, expected_fields=None, editable
                 "Missing expected validation for: " + ", ".join(missing_expected) + "."
             )
 
+    status_word = {"PASS": "PASSED", "FAIL": "FAILED", "NOT VERIFIED": "SKIPPED"}[status]
+    receipt = f"{status_word.capitalize()}: {field_label}"
+
     results.append(
         {
             "Test Scenario": "Scenario 6 - Email Validation",
@@ -894,6 +898,48 @@ def run_step(step_name, field_label, description, expected_fields=None, editable
     print("Receipt:", receipt)
     print("Status:", status)
     print("Validation:", validation_text)
+    print(f"[{status_word}] {step_name}")
+
+
+def finish_report():
+    print("\n==========================================")
+    print("TEST RECEIPTS")
+    print("==========================================")
+    for item in results:
+        print(item["Receipt"])
+
+    filename = "TC_WALD_13_Report_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".csv"
+    with open(filename, "w", newline="", encoding="utf-8-sig") as csvfile:
+        fieldnames = [
+            "Test Scenario",
+            "Step",
+            "Receipt",
+            "Description",
+            "Send Action",
+            "Actual Result",
+            "Validation Message",
+            "Status",
+        ]
+        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(results)
+
+    passed = sum(1 for item in results if item["Status"] == "PASS")
+    failed = sum(1 for item in results if item["Status"] == "FAIL")
+    skipped = sum(1 for item in results if item["Status"] == "NOT VERIFIED")
+    overall = "PASSED" if results and failed == 0 and skipped == 0 and not crashed else "FAILED"
+
+    print("\n==========================================")
+    print(f"COMPLETED IN: {elapsed()}")
+    print("==========================================")
+    print("Total Checks:", len(results))
+    print("Passed:", passed)
+    print("Failed:", failed)
+    print("Skipped:", skipped)
+    print("CSV Report:", filename)
+    print("==========================================")
+    print(f"OVERALL RESULT: {overall}")
+    print("==========================================")
 
 
 # ==========================================
@@ -1101,46 +1147,8 @@ try:
     except Exception:
         pass
 
-    # ==========================================
-    # TEST RECEIPTS & CSV EXPORT
-    # ==========================================
-    print("\n==========================================")
-    print("TEST RECEIPTS")
-    print("==========================================")
-    for item in results:
-        print(item["Receipt"])
-
-    filename = "TC_WALD_13_Report_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".csv"
-    with open(filename, "w", newline="", encoding="utf-8-sig") as csvfile:
-        fieldnames = [
-            "Test Scenario",
-            "Step",
-            "Receipt",
-            "Description",
-            "Send Action",
-            "Actual Result",
-            "Validation Message",
-            "Status",
-        ]
-        writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(results)
-
-    passed = sum(1 for item in results if item["Status"] == "PASS")
-    failed = sum(1 for item in results if item["Status"] == "FAIL")
-    not_verified = sum(1 for item in results if item["Status"] == "NOT VERIFIED")
-
-    print("\n==========================================")
-    print(f"COMPLETED IN {elapsed()} | NO EMAILS SENT")
-    print("==========================================")
-    print("Total Checks:", len(results))
-    print("Passed:", passed)
-    print("Failed:", failed)
-    print("Not Verified:", not_verified)
-    print("CSV Report:", filename)
-    print("==========================================")
-
 except TimeoutException:
+    crashed = True
     print(f"\n[{elapsed()}] SCENARIO 6: TEST FAILED - Timeout waiting for element.")
     if is_driver_alive():
         try:
@@ -1150,6 +1158,7 @@ except TimeoutException:
             pass
 
 except Exception as error:
+    crashed = True
     print(f"\n[{elapsed()}] SCENARIO 6: TEST FAILED - {type(error).__name__}: {error}")
     if is_driver_alive():
         try:
@@ -1159,6 +1168,11 @@ except Exception as error:
             pass
 
 finally:
+    finish_report()
+    try:
+        input("\nPress Enter to close the browser...")
+    except EOFError:
+        pass
     if is_driver_alive():
         try:
             driver.quit()

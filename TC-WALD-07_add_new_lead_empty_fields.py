@@ -14,8 +14,10 @@ from selenium.common.exceptions import (
 )
 
 # ==========================================
-# SCENARIO 7: ADD NEW LEAD - REQUIRED FIELD VALIDATION
+# SCENARIO 2: ADD NEW LEAD - REQUIRED FIELD VALIDATION
 # ==========================================
+
+TEST_ID = "TC_WALD_07"  
 
 WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 LGS_EMAIL = "gwynethflores25@gmail.com"
@@ -46,8 +48,75 @@ VALIDATION_CASES = [
 ]
 
 # ==========================================
+# TEST RECEIPT HELPERS
+# ==========================================
+
+# Every check, in the order it runs. If the script crashes, the rest are marked Skipped.
+CHECK_NAMES = ["Login"] + [case_name for case_name, _ in VALIDATION_CASES]
+
+receipt_results = []  # list of (check name, status, detail)
+current_check = None  # the check that is running right now
+
+
+def record(name, status, detail=""):
+    receipt_results.append((name, status, detail))
+
+
+def record_crash(reason):
+    """If a check was running when the script crashed, mark it as Failed."""
+    done = {name for name, _, _ in receipt_results}
+    if current_check and current_check not in done:
+        record(current_check, "Failed", reason)
+
+
+def print_receipt(started_at):
+    elapsed = time.time() - started_at
+    done = {name for name, _, _ in receipt_results}
+    for name in CHECK_NAMES:
+        if name not in done:
+            receipt_results.append(
+                (name, "Skipped", "Not run because an earlier check failed")
+            )
+
+    passed = sum(1 for _, s, _ in receipt_results if s == "Passed")
+    failed = sum(1 for _, s, _ in receipt_results if s == "Failed")
+    skipped = sum(1 for _, s, _ in receipt_results if s == "Skipped")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_name = f"{TEST_ID}_Report_{stamp}.csv"
+
+    with open(csv_name, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Test ID", "Check", "Status", "Detail"])
+        for name, status, detail in receipt_results:
+            writer.writerow([TEST_ID, name, status, detail])
+
+    line = "=" * 42
+    print()
+    print(line)
+    print("TEST RECEIPTS")
+    print(line)
+    for name, status, _ in receipt_results:
+        print(f"{status}: {name}")
+    print()
+    print(line)
+    print(f"COMPLETED IN: {elapsed:.1f}s")
+    print(line)
+    print(f"Total Checks: {len(receipt_results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Skipped: {skipped}")
+    print(f"CSV Report: {csv_name}")
+    print(line)
+    print(f"OVERALL RESULT: {'PASSED' if failed == 0 and skipped == 0 else 'FAILED'}")
+    print(line)
+
+
+# ==========================================
 # CONFIGURE CHROME
 # ==========================================
+
+started_at = time.time()
 
 options = webdriver.ChromeOptions()
 options.add_argument("--start-maximized")
@@ -517,10 +586,11 @@ report_rows = []
 
 try:
     print("\n==========================================")
-    print("SCENARIO 7: ADD NEW LEAD - REQUIRED FIELD VALIDATION")
+    print("SCENARIO 2: ADD NEW LEAD - REQUIRED FIELD VALIDATION")
     print("==========================================")
 
     print("\n1. Logging in as Lead Generation Specialist...")
+    current_check = "Login"
     driver.get(WEBSITE)
     wait.until(
         EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
@@ -533,9 +603,11 @@ try:
         EC.visibility_of_element_located((By.XPATH, "//*[normalize-space()='DASHBOARD']"))
     )
     print("Logged in successfully.")
+    record("Login", "Passed")
 
     for case_name, blank_field in VALIDATION_CASES:
         print(f"\n--- {case_name} ---")
+        current_check = case_name
         open_add_new_lead_form()
 
         for field_label, default_val in BASE_LEAD_DATA.items():
@@ -553,6 +625,15 @@ try:
         print(f"Result: {badge}")
         print(f"Stayed on form: {stayed} | Message: {msg or '(none)'}")
 
+        if passed:
+            record(case_name, "Passed", msg)
+        else:
+            record(
+                case_name,
+                "Failed",
+                "No validation message shown" if stayed else "Form was submitted without validation",
+            )
+
         report_rows.append(
             {
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -566,7 +647,7 @@ try:
         )
 
     print("\n==========================================")
-    print("SCENARIO 7 SUMMARY")
+    print("SCENARIO 2 SUMMARY")
     print("==========================================")
     for row in report_rows:
         print(row["result_badge"])
@@ -576,8 +657,9 @@ try:
     print("SCENARIO 7 COMPLETED.")
 
 except TimeoutException:
-    print("\nSCENARIO 7 FAILED: Timed out waiting for element.")
+    print("\nSCENARIO 2 FAILED: Timed out waiting for element.")
     print("Current URL:", driver.current_url)
+    record_crash("TimeoutException: element did not appear in time")
     try:
         driver.save_screenshot("scenario7_timeout.png")
     except Exception:
@@ -586,14 +668,16 @@ except TimeoutException:
         export_csv_report(report_rows, CSV_REPORT_PATH)
 
 except Exception as error:
-    print("\nSCENARIO 7 FAILED:", type(error).__name__, "-", error)
+    print("\nSCENARIO 2 FAILED:", type(error).__name__, "-", error)
+    record_crash(f"{type(error).__name__}: {str(error).strip().splitlines()[0] if str(error).strip() else ''}")
     try:
-        driver.save_screenshot("scenario7_error.png")
+        driver.save_screenshot("scenario2_error.png")
     except Exception:
         pass
     if report_rows:
         export_csv_report(report_rows, CSV_REPORT_PATH)
 
 finally:
+    print_receipt(started_at)
     input("\nPress Enter to close the browser...")
     driver.quit()

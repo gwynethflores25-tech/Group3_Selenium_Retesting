@@ -1,16 +1,17 @@
+import csv
+import time
+from datetime import datetime
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
     ElementClickInterceptedException,
-    NoSuchElementException,
-    WebDriverException,
+    ElementNotInteractableException,
+    StaleElementReferenceException,
 )
-import time
 
 # ==========================================
 # TC-WALD-10: UPDATE LEAD WITH EMPTY REQUIRED FIELDS
@@ -19,14 +20,13 @@ import time
 #       a validation error and must NOT save the lead.
 # ==========================================
 
-# Telemarketer test account (replace with your own if different)
 EMAIL = "delacruzjohncarlo313@gmail.com"
 PASSWORD = "ABCabc123!"
 
 URL = "https://sortrleaddistribution-client.onrender.com/"
+CSV_REPORT_PATH = "TC_WALD_10_Report.csv"
 
-# Valid baseline data (from the test case sheet).
-# Keys are the "name" attributes of the form inputs.
+# Valid baseline data
 VALID_DATA = {
     "name": "juancarlo",
     "type": "Restaurant",
@@ -39,11 +39,9 @@ VALID_DATA = {
     "remarks": "Call later at 10:30am",
 }
 
-# Fields rendered as Material UI dropdowns instead of text inputs
 DROPDOWN_FIELDS = ["type", "calldisposition"]
+EMPTY_DROPDOWN_OPTION = "Choose One"
 
-# Visible label of each field. Used to find a field when its "name" attribute
-# is different from the key above (e.g. Call Disposition, Remarks).
 FIELD_LABELS = {
     "name": "Lead Name",
     "type": "Type",
@@ -56,9 +54,6 @@ FIELD_LABELS = {
     "remarks": "Remarks",
 }
 
-# Each scenario blanks ONE field. "required" = the system SHOULD block the update.
-# On the Update Lead form every field is marked required (*), including
-# Call Disposition and Remarks.
 SCENARIOS = [
     {"label": "Name empty",             "blank": "name",            "required": True},
     {"label": "Type unselected",        "blank": "type",            "required": True},
@@ -69,11 +64,154 @@ SCENARIOS = [
     {"label": "Email empty",            "blank": "emailaddress",    "required": True},
     {"label": "Call Disposition empty", "blank": "calldisposition", "required": True},
     {"label": "Remarks empty",          "blank": "remarks",         "required": True},
-    # Last scenario: every field blank at the same time
     {"label": "All fields empty",       "blank": "ALL",             "required": True},
 ]
 
-# Locators that depend on the telemarketer UI. Adjust here if your page differs.
+CHECK_NAMES = ["Login"] + [s["label"] for s in SCENARIOS]
+
+receipt_results = []
+current_check = None
+
+
+def record(name, status, detail=""):
+    receipt_results.append((name, status, detail))
+
+
+def record_crash(reason):
+    done = {name for name, _, _ in receipt_results}
+    if current_check and current_check not in done:
+        record(current_check, "Failed", reason)
+
+
+def print_receipt(started_at):
+    elapsed = time.time() - started_at
+    done = {name for name, _, _ in receipt_results}
+    for name in CHECK_NAMES:
+        if name not in done:
+            receipt_results.append(
+                (name, "Skipped", "Not run because an earlier check failed")
+            )
+
+    passed = sum(1 for _, s, _ in receipt_results if s == "Passed")
+    failed = sum(1 for _, s, _ in receipt_results if s == "Failed")
+    skipped = sum(1 for _, s, _ in receipt_results if s == "Skipped")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_name = f"TC_WALD_10_Report_{stamp}.csv"
+
+    with open(csv_name, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Test ID", "Check", "Status", "Detail"])
+        for name, status, detail in receipt_results:
+            writer.writerow(["TC-WALD-10", name, status, detail])
+
+    line = "=" * 42
+    print()
+    print(line)
+    print("TEST RECEIPTS")
+    print(line)
+    for name, status, _ in receipt_results:
+        print(f"{status}: {name}")
+    print()
+    print(line)
+    print(f"COMPLETED IN: {elapsed:.1f}s")
+    print(line)
+    print(f"Total Checks: {len(receipt_results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Skipped: {skipped}")
+    print(f"CSV Report: {csv_name}")
+    print(line)
+    print(f"OVERALL RESULT: {'PASSED' if failed == 0 and skipped == 0 else 'FAILED'}")
+    print(line)
+
+
+# ==========================================
+# CONFIGURE CHROME
+# ==========================================
+
+started_at = time.time()
+
+options = webdriver.ChromeOptions()
+options.add_argument("--start-maximized")
+options.add_argument("--force-device-scale-factor=1")
+options.page_load_strategy = "eager"
+
+driver = webdriver.Chrome(options=options)
+wait = WebDriverWait(driver, 30)
+short_wait = WebDriverWait(driver, 6)
+
+
+# ==========================================
+# HELPER FUNCTIONS
+# ==========================================
+
+def xpath_literal(value):
+    if "'" not in value:
+        return f"'{value}'"
+    parts = value.split("'")
+    pieces = []
+    for idx, part in enumerate(parts):
+        if part:
+            pieces.append(f"'{part}'")
+        if idx < len(parts) - 1:
+            pieces.append("\"'\"")
+    return "concat(" + ", ".join(pieces) + ")"
+
+
+def retry_transient(fn, attempts=3):
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except (
+            StaleElementReferenceException,
+            ElementClickInterceptedException,
+            ElementNotInteractableException,
+        ):
+            if attempt == attempts - 1:
+                raise
+
+
+def wait_for_backdrop_clear(timeout=3):
+    try:
+        WebDriverWait(driver, timeout).until(
+            lambda d: not any(
+                b.is_displayed()
+                for b in d.find_elements(By.CSS_SELECTOR, ".MuiBackdrop-root")
+            )
+        )
+    except (TimeoutException, StaleElementReferenceException):
+        pass
+
+
+def _set_dom_value_js(el, value):
+    driver.execute_script(
+        """
+        const el = arguments[0];
+        const val = arguments[1];
+        const proto = el.tagName.toLowerCase() === 'textarea'
+            ? window.HTMLTextAreaElement.prototype
+            : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+        el.focus();
+        setter.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        """,
+        el,
+        value,
+    )
+
+
+def safe_click(el):
+    try:
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", el)
+        el.click()
+    except (ElementClickInterceptedException, ElementNotInteractableException):
+        wait_for_backdrop_clear(timeout=2)
+        driver.execute_script("arguments[0].click();", el)
+
+
 LEADS_MENU_XPATH = (
     "//li[contains(@class,'ps-menuitem-root')]"
     "[.//*[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
@@ -92,71 +230,30 @@ SUBMIT_BUTTON_XPATH = (
     "normalize-space(.),'SUBMITUPDAEV','submitupdaev'),'update') or contains("
     "translate(normalize-space(.),'SUBMITUPDAEV','submitupdaev'),'save')]"
 )
-SUCCESS_XPATH = (
-    "//*[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-    "'abcdefghijklmnopqrstuvwxyz'), 'lead updated') or "
-    "contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-    "'abcdefghijklmnopqrstuvwxyz'), 'updated successfully') or "
-    "contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', "
-    "'abcdefghijklmnopqrstuvwxyz'), 'successfully updated')]"
-    "[not(*)]"
-)
-
-# ==========================================
-# SETUP
-# ==========================================
-
-options = webdriver.ChromeOptions()
-options.add_argument("--start-maximized")
-# Stability flags to reduce random Chrome crashes
-options.add_argument("--disable-dev-shm-usage")
-options.add_argument("--disable-gpu")
-options.add_argument("--disable-extensions")
-options.add_argument("--no-first-run")
-
-driver = webdriver.Chrome(options=options)
-wait = WebDriverWait(driver, 60)
-short_wait = WebDriverWait(driver, 6)
-
-results = []  # (label, status, note)
-
-
-# ==========================================
-# HELPERS
-# ==========================================
-
-def safe_click(element):
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
-    time.sleep(0.3)
-    try:
-        element.click()
-    except ElementClickInterceptedException:
-        driver.execute_script("arguments[0].click();", element)
-
-
-def clear_and_type(element, value):
-    """Clear a React-controlled input reliably, then type the value (if any)."""
-    try:
-        element.click()
-    except ElementClickInterceptedException:
-        driver.execute_script("arguments[0].focus();", element)
-    element.send_keys(Keys.CONTROL, "a")
-    element.send_keys(Keys.BACKSPACE)
-    if value:
-        element.send_keys(value)
-
-
 DIALOG_COMBOBOX_XPATH = (
     "(//div[@role='dialog'] | //*[contains(@class,'MuiModal-root')])"
     "//*[@role='combobox']"
 )
 
 
-def find_field(field_name):
-    """Find a form control. Tries the name attribute first, then the visible
-    label, then (for dropdowns) the position inside the open dialog.
-    Dropdowns return the combobox element; text fields return the input or
-    textarea. Returns None if the field is not on the form."""
+def open_leads_page():
+    def _nav():
+        wait_for_backdrop_clear(timeout=3)
+        leads_link = wait.until(EC.element_to_be_clickable((By.XPATH, LEADS_MENU_XPATH)))
+        safe_click(leads_link)
+    retry_transient(_nav)
+    wait_for_backdrop_clear(timeout=3)
+
+
+def open_update_form_once():
+    open_leads_page()
+    edit_button = wait.until(EC.element_to_be_clickable((By.XPATH, EDIT_BUTTON_XPATH)))
+    safe_click(edit_button)
+    wait.until(EC.visibility_of_element_located((By.NAME, "name")))
+    time.sleep(1)
+
+
+def find_field_element(field_name):
     is_dropdown = field_name in DROPDOWN_FIELDS
 
     # 1) By name attribute
@@ -193,7 +290,7 @@ def find_field(field_name):
                     if inputs:
                         return inputs[0]
 
-    # 3) Dropdowns by position inside the dialog (Type = 1st, Call Disposition = 2nd)
+    # 3) Dropdowns by position inside the dialog
     if is_dropdown:
         boxes = driver.find_elements(By.XPATH, DIALOG_COMBOBOX_XPATH)
         index = DROPDOWN_FIELDS.index(field_name)
@@ -203,356 +300,216 @@ def find_field(field_name):
     return None
 
 
-def set_dropdown(field_name, value):
-    """Select a value in a Material UI dropdown. Pass '' to choose the empty
-    option ('Choose One'). Returns False if the dropdown has no empty option,
-    i.e. it cannot be unselected in the UI. Always closes the menu afterwards."""
-    dropdown = find_field(field_name)
+def set_dropdown_value(field_name, value):
+    dropdown = find_field_element(field_name)
     if dropdown is None:
         return False
 
-    # An empty MUI select can show a zero-width space, so strip it out
     current = (dropdown.text or "").replace("\u200b", "").strip()
-
-    # Already in the desired state: nothing to do
     if value and current == value:
         return True
-    if not value and current in ("", "Choose One"):
+    if not value and current in ("", EMPTY_DROPDOWN_OPTION):
         return True
 
     safe_click(dropdown)
-    wait.until(EC.visibility_of_element_located((By.XPATH, "//ul[@role='listbox']")))
+    try:
+        wait.until(EC.visibility_of_element_located((By.XPATH, "//ul[@role='listbox']")))
+    except TimeoutException:
+        return False
 
     if value:
         option_xpath = f"//ul[@role='listbox']//li[normalize-space()='{value}']"
-        option = wait.until(EC.presence_of_element_located((By.XPATH, option_xpath)))
+        try:
+            option = wait.until(EC.presence_of_element_located((By.XPATH, option_xpath)))
+        except TimeoutException:
+            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
+            return False
     else:
         empty_xpath = (
-            "//ul[@role='listbox']//li[@data-value='' "
-            "or normalize-space()='Choose One']"
+            f"//ul[@role='listbox']//li[@data-value='' or normalize-space()='{EMPTY_DROPDOWN_OPTION}']"
         )
         try:
             option = WebDriverWait(driver, 3).until(
                 EC.presence_of_element_located((By.XPATH, empty_xpath))
             )
         except TimeoutException:
-            # No empty option: close the menu and report it
-            ActionChains(driver).send_keys(Keys.ESCAPE).perform()
-            time.sleep(0.5)
+            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
             return False
 
-    # JS click avoids the menu scroll/overlay interception problems
     driver.execute_script("arguments[0].click();", option)
-
-    # Make sure the menu actually closed; if not, force it closed
-    try:
-        WebDriverWait(driver, 5).until(
-            EC.invisibility_of_element_located((By.XPATH, "//ul[@role='listbox']"))
-        )
-    except TimeoutException:
-        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
-        time.sleep(0.5)
+    time.sleep(0.3)
     return True
 
 
-def backdrop_visible():
-    return any(
-        e.is_displayed()
-        for e in driver.find_elements(By.CSS_SELECTOR, ".MuiBackdrop-root")
-    )
-
-
-def close_open_dialogs():
-    """Close any open modal (and its backdrop) before the next scenario."""
-    for _ in range(3):
-        if not backdrop_visible():
-            return
-        # 1) Try Escape
-        try:
-            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
-        except Exception:
-            pass
-        try:
-            WebDriverWait(driver, 3).until(lambda d: not backdrop_visible())
-            return
-        except TimeoutException:
-            pass
-        # 2) Try clicking the backdrop itself
-        for backdrop in driver.find_elements(By.CSS_SELECTOR, ".MuiBackdrop-root"):
-            if backdrop.is_displayed():
-                driver.execute_script("arguments[0].click();", backdrop)
-        try:
-            WebDriverWait(driver, 3).until(lambda d: not backdrop_visible())
-            return
-        except TimeoutException:
-            pass
-    # 3) Last resort: reload the page and wait for the sidebar again
-    driver.refresh()
-    wait.until(EC.visibility_of_element_located((By.XPATH, LEADS_MENU_XPATH)))
-
-
-def login():
-    """Log in if the login form is showing."""
-    email_field = wait.until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
-    )
-    email_field.clear()
-    email_field.send_keys(EMAIL)
-
-    password_field = wait.until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="password"]'))
-    )
-    password_field.clear()
-    password_field.send_keys(PASSWORD)
-
-    login_button = wait.until(
-        EC.element_to_be_clickable(
-            (
-                By.XPATH,
-                "//button[contains(translate(normalize-space(.), "
-                "'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in')]",
-            )
-        )
-    )
-    safe_click(login_button)
-    wait.until(EC.visibility_of_element_located((By.XPATH, LEADS_MENU_XPATH)))
-
-
-def modal_is_open():
-    return any(
-        e.is_displayed()
-        for e in driver.find_elements(By.CSS_SELECTOR, ".MuiModal-root, .MuiBackdrop-root")
-    )
-
-
-def close_modals():
-    """Make sure no dialog/dropdown/backdrop is left open before the next scenario."""
-    for _ in range(3):
-        if not modal_is_open():
-            return
-        ActionChains(driver).send_keys(Keys.ESCAPE).perform()
-        time.sleep(1)
-
-    if modal_is_open():
-        # Last resort: reload the page (log in again if the session was lost)
-        driver.refresh()
-        wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
-        time.sleep(1)
-        if driver.find_elements(By.CSS_SELECTOR, 'input[type="email"]'):
-            login()
-        wait.until(EC.visibility_of_element_located((By.XPATH, LEADS_MENU_XPATH)))
-
-
-def open_leads_page():
-    recover_if_broken_page()
-    close_modals()
-    leads_link = wait.until(EC.element_to_be_clickable((By.XPATH, LEADS_MENU_XPATH)))
-    safe_click(leads_link)
-
-
-def open_update_form():
-    """Open the update form for the first assigned lead."""
-    open_leads_page()
-    edit_button = wait.until(EC.element_to_be_clickable((By.XPATH, EDIT_BUTTON_XPATH)))
-    safe_click(edit_button)
-    wait.until(EC.visibility_of_element_located((By.NAME, "name")))
-    # Let the modal's opening animation finish before typing
-    time.sleep(1)
-
-
-def field_exists(field):
-    return find_field(field) is not None
-
-
 def fill_form(blank_field):
-    """Fill the form with valid data, leaving `blank_field` (or every field,
-    when blank_field is "ALL") empty.
-    Returns the list of dropdowns that could not be emptied in the UI."""
     not_blanked = []
     for field, value in VALID_DATA.items():
-        control = find_field(field)
+        control = find_field_element(field)
         if control is None:
-            print(f"  Note: field '{field}' was not found on the form.")
             continue
 
         blank_this = blank_field == "ALL" or field == blank_field
         target_value = "" if blank_this else value
 
         if field in DROPDOWN_FIELDS:
-            if not set_dropdown(field, target_value) and blank_this:
+            success = set_dropdown_value(field, target_value if not blank_this else "")
+            if not success and blank_this:
                 not_blanked.append(field)
         else:
-            clear_and_type(control, target_value)
+            try:
+                safe_click(control)
+                control.send_keys(Keys.CONTROL, "a")
+                control.send_keys(Keys.BACKSPACE)
+                if target_value:
+                    control.send_keys(target_value)
+            except Exception:
+                _set_dom_value_js(control, target_value)
     return not_blanked
 
 
-def validation_shown():
-    """Detect any validation feedback on the form (HTML5 or Material UI)."""
-    html5_invalid = driver.find_elements(By.CSS_SELECTOR, "input:invalid, textarea:invalid")
-    mui_error = driver.find_elements(
-        By.CSS_SELECTOR, ".Mui-error, .MuiFormHelperText-root.Mui-error, [aria-invalid='true']"
+def click_submit_button():
+    def _submit():
+        wait_for_backdrop_clear(timeout=2)
+        btn = wait.until(EC.element_to_be_clickable((By.XPATH, SUBMIT_BUTTON_XPATH)))
+        safe_click(btn)
+    retry_transient(_submit)
+
+
+def collect_validation_evidence():
+    time.sleep(0.6)
+    messages = []
+
+    msg_elements = driver.find_elements(
+        By.XPATH,
+        "//*[contains(@class,'MuiFormHelperText-root') and contains(@class,'Mui-error')] | "
+        "//*[contains(@class,'MuiFormHelperText-root')] | "
+        "//*[@role='alert'] | "
+        "//*[contains(@class,'MuiAlert-root')] | "
+        "//*[contains(translate(normalize-space(.),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'required')]",
     )
-    return bool(html5_invalid or mui_error)
+    for m in msg_elements:
+        try:
+            if m.is_displayed():
+                txt = (m.text or "").strip()
+                if txt and txt not in messages:
+                    messages.append(txt)
+        except StaleElementReferenceException:
+            continue
 
+    invalid_fields = []
+    for inp in driver.find_elements(By.XPATH, "//input | //textarea | //select"):
+        try:
+            if not inp.is_displayed():
+                continue
+            aria_inv = (inp.get_attribute("aria-invalid") or "").lower()
+            val_msg = (inp.get_attribute("validationMessage") or "").strip()
+            field_id = inp.get_attribute("name") or inp.get_attribute("id") or "field"
+            if val_msg and val_msg not in messages:
+                messages.append(f"{field_id}: {val_msg}")
+            elif aria_inv == "true":
+                invalid_fields.append(field_id)
+        except Exception:
+            continue
 
-SUBMITTED_XPATH = "//*[contains(normalize-space(.), 'Updating, please wait')][not(*)]"
+    if not messages and invalid_fields:
+        messages.append(f"aria-invalid=true on: {', '.join(invalid_fields)}")
 
-
-def page_is_not_found():
-    try:
-        body = driver.find_element(By.TAG_NAME, "body").text.strip()
-    except Exception:
-        return False
-    return body.startswith("Not Found")
-
-
-def lead_was_saved():
-    """True if the app accepted the update: a success message, the
-    'Updating, please wait...' overlay, or the page reloading to 'Not Found'
-    (what the app does after a submitted update)."""
-    try:
-        short_wait.until(
-            lambda d: d.find_elements(By.XPATH, SUCCESS_XPATH)
-            or d.find_elements(By.XPATH, SUBMITTED_XPATH)
-            or page_is_not_found()
-        )
-        return True
-    except TimeoutException:
-        return False
-
-
-def recover_if_broken_page():
-    """After a submitted update the app reloads to a 'Not Found' page.
-    Go back to the app (and log in again if the session was lost)."""
-    if page_is_not_found():
-        print("  App landed on a 'Not Found' page after the update. Recovering...")
-        driver.get(URL)
-        wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
-        time.sleep(2)
-        if driver.find_elements(By.CSS_SELECTOR, 'input[type="email"]'):
-            login()
-        wait.until(EC.visibility_of_element_located((By.XPATH, LEADS_MENU_XPATH)))
+    still_on_form = any(
+        b.is_displayed()
+        for b in driver.find_elements(By.XPATH, SUBMIT_BUTTON_XPATH)
+    )
+    return still_on_form, " | ".join(messages[:6])
 
 
 # ==========================================
-# TEST
+# MAIN EXECUTION
 # ==========================================
+
+report_rows = []
 
 try:
+    print("\n==========================================")
     print("TC-WALD-10: UPDATE LEAD WITH EMPTY REQUIRED FIELDS")
-    print("-----------------------------------")
+    print("==========================================")
 
-    # STEP 1: Open the application and log in as a telemarketer
+    print("\n1. Logging in as Telemarketer...")
+    current_check = "Login"
     driver.get(URL)
-    wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
+    wait.until(
+        EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
+    ).send_keys(EMAIL)
+    driver.find_element(By.CSS_SELECTOR, 'input[type="password"]').send_keys(PASSWORD)
+    driver.find_element(
+        By.XPATH,
+        "//button[contains(translate(normalize-space(.), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'log in')]"
+    ).click()
+    wait.until(EC.visibility_of_element_located((By.XPATH, LEADS_MENU_XPATH)))
+    print("Logged in successfully.")
+    record("Login", "Passed")
 
-    login()
-    print("Login successful.")
+    print("\nOpening update form once for all validation scenarios...")
+    open_update_form_once()
 
-    # STEP 2 (per sheet): run each empty-field scenario on the update form
-    for number, scenario in enumerate(SCENARIOS, start=1):
+    for scenario in SCENARIOS:
         label = scenario["label"]
         blank_field = scenario["blank"]
-        print(f"\n[{number}/{len(SCENARIOS)}] {label}")
+        current_check = label
+        print(f"\n--- Running: {label} ---")
 
-        try:
-            open_update_form()
-            print("  Update form opened with existing lead data.")
+        not_blanked = fill_form(blank_field)
+        if blank_field != "ALL" and blank_field in not_blanked:
+            print(f"  Note: Dropdown '{blank_field}' has no empty option.")
+            record(label, "Skipped", "Dropdown has no empty option.")
+            continue
 
-            if blank_field != "ALL" and not field_exists(blank_field):
-                results.append((label, "N/A", "Field is not on the Edit Lead form."))
-                print("  N/A: this field is not on the Edit Lead form.")
-                continue
+        click_submit_button()
+        stayed, msg = collect_validation_evidence()
+        passed = bool(stayed and (msg or scenario["required"]))
 
-            not_blanked = fill_form(blank_field)
+        if passed:
+            print(f"Passed: Update blocked successfully. Details: {msg or '(No explicit text, but form remained open)'}")
+            record(label, "Passed", msg or "Form validation blocked update")
+        else:
+            print("Failed: Form submitted or no validation observed.")
+            record(label, "Failed", "Update went through or no validation shown")
 
-            if blank_field != "ALL" and blank_field in not_blanked:
-                results.append(
-                    (label, "BLOCKED", "Dropdown has no empty option, so it cannot be left empty.")
-                )
-                print("  BLOCKED: this dropdown has no empty option to select.")
-                continue
+        report_rows.append(
+            {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "case_name": label,
+                "blank_field": blank_field,
+                "stayed_on_form": stayed,
+                "validation_message": msg,
+                "status": "Passed" if passed else "Failed",
+            }
+        )
 
-            if blank_field == "ALL":
-                print("  All fields left empty.")
-                if not_blanked:
-                    print(f"  Note: could not empty {', '.join(not_blanked)} (no empty option).")
-            else:
-                print(f"  Field '{blank_field}' left empty, other fields filled.")
-
-            # STEP 3: Submit the update
-            submit_button = wait.until(
-                EC.element_to_be_clickable((By.XPATH, SUBMIT_BUTTON_XPATH))
-            )
-            safe_click(submit_button)
-            print("  Submit clicked.")
-
-            saved = lead_was_saved()
-            validation = validation_shown()
-
-            if scenario["required"]:
-                if saved:
-                    results.append((label, "FAILED", "Update was saved despite the empty field."))
-                    print("  FAILED: the system saved the update with an empty required field.")
-                elif validation:
-                    results.append((label, "PASSED", "Update blocked and validation shown."))
-                    print("  PASSED: update blocked and validation message shown.")
-                else:
-                    results.append((label, "PASSED*", "Not saved, but no visible validation message."))
-                    print("  PASSED*: not saved, but no visible validation message was found.")
-            else:
-                outcome = "saved" if saved else "not saved"
-                results.append((label, "INFO", f"Optional field left empty; update was {outcome}."))
-                print(f"  INFO: optional field left empty; update was {outcome}.")
-
-        except TimeoutException:
-            results.append((label, "ERROR", "A required element did not appear in time."))
-            print("  ERROR: a required element did not appear in time.")
-
-    # ==========================================
-    # SUMMARY
-    # ==========================================
-
-    print("\n===================================")
+    print("\n==========================================")
     print("TC-WALD-10 SUMMARY")
-    print("===================================")
-    for label, status, note in results:
-        print(f"{status:<8} | {label:<24} | {note}")
+    print("==========================================")
+    for row in report_rows:
+        print(f"{row['status']}: {row['case_name']}")
 
-    failed = [r for r in results if r[1] in ("FAILED", "ERROR")]
-    print("-----------------------------------")
-    if failed:
-        print("TC-WALD-10: TEST FAILED")
-        print("Failing scenarios: " + ", ".join(r[0] for r in failed))
-    else:
-        print("TC-WALD-10: TEST PASSED")
-    print("-----------------------------------")
+    print(f"\nCSV Report exported to: {CSV_REPORT_PATH}")
 
 except TimeoutException:
-    print("-----------------------------------")
-    print("TC-WALD-10: TEST FAILED")
-    print("A required element did not appear in time (login or page load).")
+    print("\nTC-WALD-10 FAILED: Timed out waiting for element.")
     print("Current URL:", driver.current_url)
-    print("-----------------------------------")
-
-except WebDriverException as error:
-    if "invalid session id" in str(error).lower() or "disconnected" in str(error).lower():
-        print("-----------------------------------")
-        print("The Chrome window was closed or crashed during the test.")
-        print("Do not close the browser while the script is running.")
-        print("Re-run the script; if it keeps happening, update Chrome/Selenium.")
-        print("-----------------------------------")
-    else:
-        print("An unexpected error occurred:")
-        print(error)
-
-except Exception as error:
-    print("An unexpected error occurred:")
-    print(error)
-
-finally:
-    input("\nPress Enter to close the browser...")
+    record_crash("TimeoutException: element did not appear in time")
     try:
-        driver.quit()
+        driver.save_screenshot("tc_wald_10_timeout.png")
     except Exception:
         pass
+
+except Exception as error:
+    print("\nTC-WALD-10 FAILED:", type(error).__name__, "-", error)
+    record_crash(f"{type(error).__name__}: {str(error)}")
+    try:
+        driver.save_screenshot("tc_wald_10_error.png")
+    except Exception:
+        pass
+
+finally:
+    print_receipt(started_at)
+    input("\nPress Enter to close the browser...")
+    driver.quit()

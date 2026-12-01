@@ -1,6 +1,9 @@
-import importlib
 import os
 import re
+import csv
+import sys
+import time
+from datetime import datetime
 from urllib.parse import unquote
 
 from selenium import webdriver
@@ -11,30 +14,50 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
     ElementClickInterceptedException,
-    StaleElementReferenceException,
-    NoAlertPresentException,
-    WebDriverException,
+    WebDriverException
 )
 
 # ==========================================
-# TC-TEL-07: CALL BUTTON
-# exp result: System redirects user to dial pad (MicroSIP) preloaded with the lead's phone number.
+# TC-WALD-14: CALL BUTTON (MICROSIP)
 # ==========================================
 
-EMAIL = "delacruzjohncarlo313@gmail.com"
-PASSWORD = "ABCabc123!"
+# TEST ACCOUNT
+EMAIL = os.getenv(
+    "TEST_EMAIL",
+    "delacruzjohncarlo313@gmail.com"
+)
 
+PASSWORD = os.getenv(
+    "TEST_PASSWORD",
+    "ABCabc123!"
+)
+
+# TEST DATA
 LEAD_NAME = "Steel Supplies"
-TARGET_PHONE = "61269718255"
+TARGET_PHONE = "61269310073"
 
+# WEBSITE
 WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 
-CHECK_MICROSIP_WINDOW = False
-PAUSE_BEFORE_QUIT = os.getenv("PAUSE_BEFORE_QUIT", "0") == "1"
+# MICROSIP SETTINGS
+MICROSIP_WAIT_SECONDS = 25
+MATCH_DIGITS = 9
 
+# False: if MicroSIP opens but has NO SIP account, the step passes because the
+#        web app correctly handed the number to MicroSIP (callto link verified
+#        in Step 5, MicroSIP launched). The result says so explicitly.
+# True : strict mode. MicroSIP must actually display the number, which needs a
+#        SIP account configured in MicroSIP (Menu > Add account).
+REQUIRE_SIP_ACCOUNT = False
+
+SCENARIO_NAME = "TC-WALD-14 - Call Lead"
+
+results = []
+state = {}
+run_start = time.perf_counter()
 
 # ==========================================
-# STEP 1: CONFIGURE CHROME
+# CONFIGURE CHROME
 # ==========================================
 
 options = webdriver.ChromeOptions()
@@ -42,356 +65,877 @@ options.add_argument("--start-maximized")
 options.add_argument("--force-device-scale-factor=1")
 
 driver = webdriver.Chrome(options=options)
+
 wait = WebDriverWait(driver, 60)
-short_wait = WebDriverWait(driver, 10)
+
+# ==========================================
+# HELPER FUNCTIONS
+# ==========================================
 
 
-def xpath_literal(text):
-    """Safely build an XPath string literal containing single and/or double quotes."""
-    if "'" not in text:
-        return f"'{text}'"
-    if '"' not in text:
-        return f'"{text}"'
-    parts = text.split("'")
-    return "concat(" + ", \"'\", ".join(f"'{p}'" for p in parts) + ")"
+def elapsed():
+    return f"{time.perf_counter() - run_start:.1f}s"
 
 
-def digits_only(value: str) -> str:
-    """Strip everything except digits (spaces, +, -, parentheses, tel:/sip: prefixes)."""
+def digits_only(value):
     return re.sub(r"\D", "", value or "")
 
 
-def safe_current_url(drv) -> str:
-    try:
-        return drv.current_url
-    except WebDriverException:
-        return "<unavailable>"
+def xpath_literal(value):
+
+    if "'" not in value:
+        return f"'{value}'"
+
+    if '"' not in value:
+        return f'"{value}"'
+
+    parts = value.split("'")
+
+    return "concat(" + ", \"'\", ".join(
+        f"'{part}'" for part in parts
+    ) + ")"
 
 
-def is_logged_out(drv) -> bool:
-    """Detect if clicking an action unexpectedly redirected to the login screen."""
+def is_logged_out():
+
     try:
-        return bool(drv.find_elements(By.CSS_SELECTOR, 'input[type="email"]'))
+        return bool(
+            driver.find_elements(
+                By.CSS_SELECTOR,
+                'input[type="email"]'
+            )
+        )
+
     except WebDriverException:
         return False
 
 
-CALL_ICON_TESTIDS = [
-    "CallIcon",
-    "PhoneIcon",
-    "PhoneEnabledIcon",
-    "PhoneInTalkIcon",
-    "LocalPhoneIcon",
-    "PhoneForwardedIcon",
-]
-
-
-def find_call_control(row):
-    """Return the clickable Call control (button/anchor) inside the lead row."""
-    for testid in CALL_ICON_TESTIDS:
-        icons = row.find_elements(By.CSS_SELECTOR, f'svg[data-testid="{testid}"]')
-        for icon in icons:
-            for xp in ("./ancestor::button[1]", "./ancestor::a[1]"):
-                found = icon.find_elements(By.XPATH, xp)
-                for candidate in found:
-                    if candidate.is_displayed():
-                        return candidate
-
-    fallback_xpath = (
-        ".//*[self::button or self::a]"
-        "[contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
-        "'abcdefghijklmnopqrstuvwxyz'),'call') "
-        "or contains(translate(@title,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
-        "'abcdefghijklmnopqrstuvwxyz'),'call') "
-        "or starts-with(@href,'tel:') or starts-with(@href,'sip:') "
-        "or starts-with(@href,'callto:')]"
-    )
-    for candidate in row.find_elements(By.XPATH, fallback_xpath):
-        if candidate.is_displayed():
-            return candidate
-
-    return None
-
-
-def read_microsip_dial_field():
-    """Try to read the number typed in MicroSIP's dial box (Windows + pywinauto)."""
-    try:
-        pywinauto = importlib.import_module("pywinauto")
-        Desktop = pywinauto.Desktop
-    except ImportError:
-        return None
-
-    try:
-        window = Desktop(backend="uia").window(title_re=".*MicroSIP.*")
-        window.wait("exists", timeout=10)
-        for edit in window.descendants(control_type="Edit"):
-            text = (edit.window_text() or "").strip()
-            if text:
-                return text
-        for combo in window.descendants(control_type="ComboBox"):
-            text = (combo.window_text() or "").strip()
-            if text:
-                return text
-    except Exception as err:
-        print("Could not read MicroSIP window:", type(err).__name__, err)
-
-    return None
-
+# ==========================================
+# MICROSIP HELPERS
+# ==========================================
 
 try:
-    print()
+    from pywinauto import Desktop
+except ImportError:
+    Desktop = None
+
+NO_ACCOUNT_TEXT = "account or credentials not found"
+
+
+def get_microsip_windows():
+    if Desktop is None:
+        return []
+    try:
+        windows = Desktop(backend="uia").windows()
+        matched = []
+        for window in windows:
+            try:
+                title = (window.window_text() or "").lower()
+                if "microsip" in title:
+                    matched.append(window)
+            except Exception:
+                continue
+        return matched
+    except Exception as e:
+        print(f"Debug: Error querying Desktop windows: {e}")
+        return []
+
+
+def read_microsip_texts():
+    windows = get_microsip_windows()
+    if not windows:
+        return []
+
+    texts = []
+    for window in windows:
+        try:
+            title_text = window.window_text()
+            if title_text:
+                texts.append(("WindowTitle", title_text))
+        except Exception:
+            pass
+
+        for control_type in ("Edit", "ComboBox", "Text", "Button", "Pane", "Document"):
+            try:
+                controls = window.descendants(control_type=control_type)
+            except Exception:
+                continue
+
+            for control in controls:
+                val = ""
+                for attr in ("window_text", "get_value", "texts"):
+                    try:
+                        res = getattr(control, attr)()
+                        if isinstance(res, (list, tuple)):
+                            res = " ".join(str(r) for r in res if r)
+                        if res:
+                            val = str(res).strip()
+                            break
+                    except Exception:
+                        continue
+                if val:
+                    texts.append((control_type, val))
+
+    return texts
+
+
+def dismiss_microsip_message():
+    """Click OK on MicroSIP's 'account not found' message (best effort)."""
+    for window in get_microsip_windows():
+        try:
+            buttons = window.descendants(control_type="Button")
+        except Exception:
+            continue
+        for button in buttons:
+            try:
+                if (button.window_text() or "").strip().lower() == "ok":
+                    button.click_input()
+                    print("MicroSIP message dismissed (OK clicked).")
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+def try_accept_chrome_prompt():
+    """Accept Chrome's 'Open MicroSIP?' protocol prompt (best effort)."""
+    if Desktop is None:
+        return False
+    try:
+        windows = Desktop(backend="uia").windows()
+    except Exception:
+        return False
+
+    for window in windows:
+        try:
+            title = (window.window_text() or "").lower()
+        except Exception:
+            continue
+
+        # The prompt lives in the Chrome window or its own small dialog.
+        # Skip MicroSIP itself and unrelated windows to keep this fast.
+        if "microsip" in title:
+            continue
+        if not ("chrome" in title or "sortr" in title or "open" in title or "launch" in title):
+            continue
+
+        try:
+            buttons = window.descendants(control_type="Button")
+        except Exception:
+            continue
+
+        for button in buttons:
+            try:
+                button_title = (button.window_text() or "").strip().lower()
+                if (
+                    ("open" in button_title and "microsip" in button_title)
+                    or button_title == "open microsip"
+                    or button_title == "allow"
+                    or "launch application" in button_title
+                ):
+                    button.click_input()
+                    print("External application protocol prompt accepted:", button_title)
+                    return True
+            except Exception:
+                continue
+    return False
+
+
+# ==========================================
+# FIND CALL BUTTON
+# ==========================================
+
+def find_call_control(row):
+
+    links = row.find_elements(
+        By.CSS_SELECTOR,
+        'a[aria-label="Call lead with MicroSIP"]'
+    )
+
+    for link in links:
+
+        if link.is_displayed():
+            return link
+
+    icons = row.find_elements(
+        By.CSS_SELECTOR,
+        'svg[data-testid="CallIcon"]'
+    )
+
+    for icon in icons:
+
+        for xpath in (
+            "./ancestor::a[1]",
+            "./ancestor::button[1]"
+        ):
+
+            elements = icon.find_elements(
+                By.XPATH,
+                xpath
+            )
+
+            for element in elements:
+
+                if element.is_displayed():
+                    return element
+
+    return None
+
+
+# ==========================================
+# REPORT FUNCTIONS
+# ==========================================
+
+def run_step(
+    step_name,
+    field_label,
+    description,
+    action
+):
+
+    print(f"\n[{elapsed()}] === {step_name} ===")
+    print(description)
+
+    try:
+
+        ok, actual = action()
+
+        status = (
+            "PASS" if ok is True else "FAIL"
+        )
+
+    except TimeoutException:
+
+        status = "FAIL"
+
+        actual = (
+            "A required element did not appear in time."
+        )
+
+    except Exception as error:
+
+        status = "FAIL"
+
+        actual = (
+            f"{type(error).__name__}: {error}"
+        )
+
+    receipt = (
+        f"{'Passed' if status == 'PASS' else 'Failed'}: "
+        f"{field_label}"
+    )
+
+    results.append({
+
+        "Test Scenario": SCENARIO_NAME,
+        "Step": step_name,
+        "Receipt": receipt,
+        "Description": description,
+        "Actual Result": actual,
+        "Status": status
+
+    })
+
+    print("Receipt:", receipt)
+    print("Status:", status)
+    print("Actual Result:", actual)
+
+    return status == "PASS"
+
+
+def print_report():
+
+    print("\n==========================================")
+    print("TEST RECEIPTS")
     print("==========================================")
-    print("TC-TEL-07: CALL BUTTON")
+
+    for item in results:
+        print(item["Receipt"])
+
+    filename = (
+        "TC_WALD_14_Report_"
+        + datetime.now().strftime("%Y%m%d_%H%M%S")
+        + ".csv"
+    )
+
+    with open(
+        filename,
+        "w",
+        newline="",
+        encoding="utf-8-sig"
+    ) as csvfile:
+
+        writer = csv.DictWriter(
+            csvfile,
+            fieldnames=[
+                "Test Scenario",
+                "Step",
+                "Receipt",
+                "Description",
+                "Actual Result",
+                "Status"
+            ]
+        )
+
+        writer.writeheader()
+        writer.writerows(results)
+
+    passed = sum(
+        1 for item in results
+        if item["Status"] == "PASS"
+    )
+
+    failed = sum(
+        1 for item in results
+        if item["Status"] == "FAIL"
+    )
+
+    skipped = max(
+        0,
+        len(STEPS) - len(results)
+    )
+
+    overall = (
+        "PASSED"
+        if passed == len(STEPS)
+        and failed == 0
+        and skipped == 0
+        else "FAILED"
+    )
+
+    print("\n==========================================")
+    print("COMPLETED IN:", elapsed())
+    print("==========================================")
+    print("Total Checks:", len(results))
+    print("Passed:", passed)
+    print("Failed:", failed)
+    print("Skipped:", skipped)
+    print("CSV Report:", filename)
+    print("==========================================")
+    print("OVERALL RESULT:", overall)
     print("==========================================")
 
-    # ==========================================
-    # STEP 2: OPEN APPLICATION
-    # ==========================================
+    return overall
 
-    print("\nStep 1: Opening application...")
-    driver.get(WEBSITE)
 
-    # ==========================================
-    # STEP 3: LOG IN
-    # ==========================================
+# ==========================================
+# STEP 1: LOGIN
+# ==========================================
 
-    print("\nStep 2: Logging in...")
+def do_login():
 
-    wait.until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
-    ).send_keys(EMAIL)
-
-    driver.find_element(By.CSS_SELECTOR, 'input[type="password"]').send_keys(PASSWORD)
-    driver.find_element(By.XPATH, "//button[normalize-space()='Log In']").click()
-
-    wait.until(
+    email_field = wait.until(
         EC.visibility_of_element_located(
-            (By.XPATH, "//*[normalize-space()='DASHBOARD']")
+            (By.CSS_SELECTOR, 'input[type="email"]')
         )
     )
 
-    print("TEST PASSED: Login successful.")
+    email_field.send_keys(EMAIL)
 
-    # ==========================================
-    # STEP 4: NAVIGATE TO ASSIGNED LEADS
-    # ==========================================
+    password_field = wait.until(
+        EC.visibility_of_element_located(
+            (By.CSS_SELECTOR, 'input[type="password"]')
+        )
+    )
 
-    print("\nStep 3: Navigating to Assigned Leads...")
+    password_field.send_keys(PASSWORD)
+
+    login_button = wait.until(
+        EC.element_to_be_clickable(
+            (
+                By.XPATH,
+                "//button[normalize-space()='Log In']"
+            )
+        )
+    )
+
+    login_button.click()
+
+    wait.until(
+        EC.visibility_of_element_located(
+            (
+                By.XPATH,
+                "//*[normalize-space()='DASHBOARD']"
+            )
+        )
+    )
+
+    return True, (
+        "Login successful, Dashboard displayed."
+    )
+
+
+# ==========================================
+# STEP 2: OPEN LEADS
+# ==========================================
+
+def open_leads_page():
 
     leads_link = wait.until(
-        EC.element_to_be_clickable((By.XPATH, "//*[normalize-space()='Leads']"))
+        EC.element_to_be_clickable(
+            (
+                By.XPATH,
+                "//*[normalize-space()='Leads']"
+            )
+        )
     )
+
     leads_link.click()
 
     wait.until(
         EC.visibility_of_element_located(
-            (By.XPATH, "//*[normalize-space()='ASSIGNED LEADS']")
-        )
-    )
-
-    print("TEST PASSED: List of leads displays.")
-
-    # ==========================================
-    # STEP 5: SEARCH FOR TARGET LEAD & VERIFY PHONE
-    # ==========================================
-
-    print("\nStep 4: Searching for target lead...")
-
-    search_box = wait.until(
-        EC.element_to_be_clickable((By.CSS_SELECTOR, 'input[placeholder="Search"]'))
-    )
-    search_box.click()
-    search_box.send_keys(Keys.CONTROL, "a")
-    search_box.send_keys(Keys.BACKSPACE)
-    search_box.send_keys(LEAD_NAME)
-
-    target_row_xpath = (
-        f"//*[@role='row' and .//*[normalize-space()={xpath_literal(LEAD_NAME)}]]"
-    )
-
-    target_row = wait.until(
-        EC.visibility_of_element_located((By.XPATH, target_row_xpath))
-    )
-
-    print("TEST PASSED: Target lead found.")
-
-    print("\nStep 5: Verifying phone number shown in the lead row...")
-    row_text = target_row.text
-    row_digits = digits_only(row_text)
-
-    if TARGET_PHONE in row_digits:
-        print("TEST PASSED: Lead row shows the target phone:", TARGET_PHONE)
-    else:
-        print("WARNING: Target phone not found in the lead row text.")
-        print("Row text:", row_text.replace("\n", " | "))
-
-    # ==========================================
-    # STEP 6 & 7: LOCATE AND CLICK CALL ICON
-    # ==========================================
-
-    print("\nStep 6: Locating and clicking Call icon...")
-
-    handles_before = set(driver.window_handles)
-    url_before = driver.current_url
-    control_href = ""
-
-    def _click_call_icon(drv):
-        global control_href
-        row = drv.find_element(By.XPATH, target_row_xpath)
-        control = find_call_control(row)
-        if control is None:
-            return False
-        control_href = control.get_attribute("href") or ""
-        drv.execute_script(
-            "arguments[0].scrollIntoView({block: 'center', inline: 'center'});",
-            control,
-        )
-        try:
-            control.click()
-        except ElementClickInterceptedException:
-            drv.execute_script("arguments[0].click();", control)
-        return True
-
-    clicked = False
-    for _ in range(3):
-        try:
-            wait.until(_click_call_icon)
-            clicked = True
-            break
-        except StaleElementReferenceException:
-            continue
-
-    if not clicked:
-        raise Exception("Could not find or click the Call icon/button in the target lead row.")
-
-    print("Call icon clicked.")
-
-    try:
-        short_wait.until(
-            lambda d: (
-                len(d.window_handles) != len(handles_before)
-                or d.current_url != url_before
-                or bool(d.find_elements(By.CSS_SELECTOR, 'input[type="tel"]'))
+            (
+                By.XPATH,
+                "//*[normalize-space()='ASSIGNED LEADS' "
+                "or normalize-space()='LEADS']"
             )
         )
-    except TimeoutException:
-        pass
+    )
+
+    return True, (
+        "Assigned Leads list displays."
+    )
+
+
+# ==========================================
+# STEP 3: SEARCH LEAD
+# ==========================================
+
+def search_lead():
+
+    search_box = wait.until(
+        EC.visibility_of_element_located(
+            (
+                By.CSS_SELECTOR,
+                'input[placeholder="Search"]'
+            )
+        )
+    )
+
+    search_box.click()
+
+    search_box.send_keys(
+        Keys.CONTROL,
+        "a"
+    )
+
+    search_box.send_keys(
+        Keys.BACKSPACE
+    )
+
+    search_box.send_keys(LEAD_NAME)
+
+    state["row_xpath"] = (
+        f"//*[@role='row' and "
+        f".//*[normalize-space()={xpath_literal(LEAD_NAME)}]]"
+    )
+
+    wait.until(
+        EC.visibility_of_element_located(
+            (By.XPATH, state["row_xpath"])
+        )
+    )
+
+    return True, (
+        f"Lead '{LEAD_NAME}' found in the list."
+    )
+
+
+# ==========================================
+# STEP 4: VERIFY PHONE NUMBER
+# ==========================================
+
+def verify_phone_in_row():
+
+    row = wait.until(
+        EC.visibility_of_element_located(
+            (By.XPATH, state["row_xpath"])
+        )
+    )
+
+    row_text = row.text
+
+    if digits_only(TARGET_PHONE) in digits_only(row_text):
+
+        return True, (
+            f"Lead row shows the target phone: {TARGET_PHONE}"
+        )
+
+    return False, (
+        "Target phone not found in row: "
+        + row_text.replace("\n", " | ")
+    )
+
+
+# ==========================================
+# STEP 5: CLICK CALL BUTTON
+# ==========================================
+
+def click_call_button():
+
+    row = wait.until(
+        EC.visibility_of_element_located(
+            (By.XPATH, state["row_xpath"])
+        )
+    )
+
+    call_link = find_call_control(row)
+
+    if call_link is None:
+
+        return False, (
+            "MicroSIP Call link was not found "
+            "in the target lead row."
+        )
+
+    call_href = (
+        call_link.get_attribute("href") or ""
+    ).strip()
+
+    state["href"] = call_href
+
+    print("Call link located.")
+    print("Call link:", call_href or "No href found.")
+
+    if not call_href:
+
+        return False, (
+            "The Call link has no href attribute."
+        )
+
+    decoded_href = unquote(call_href)
+
+    if not decoded_href.lower().startswith("callto:"):
+
+        return False, (
+            "The call link does not use the callto protocol. "
+            f"Received: {call_href}"
+        )
+
+    link_number = digits_only(decoded_href)
+
+    if digits_only(TARGET_PHONE) not in link_number:
+
+        return False, (
+            "The call link does not match the target number. "
+            f"Expected: {TARGET_PHONE}. "
+            f"Received: {link_number}"
+        )
+
+    print("Phone number verified.")
+    print("Target number:", TARGET_PHONE)
+
+    driver.execute_script(
+        "arguments[0].scrollIntoView("
+        "{block: 'center', inline: 'center'});",
+        call_link
+    )
 
     try:
-        alert = driver.switch_to.alert
-        print("Alert text:", alert.text)
-        alert.accept()
-    except NoAlertPresentException:
-        pass
 
-    if is_logged_out(driver):
-        raise Exception("Clicking the Call icon caused an unexpected logout.")
+        call_link.click()
 
-    # ==========================================
-    # STEP 8: DETERMINE THE NUMBER SENT TO THE DIALER
-    # ==========================================
+        print("Call link clicked through Selenium.")
 
-    print("\nStep 7: Determining the number passed to the dialer...")
+    except ElementClickInterceptedException:
 
-    dialed_candidates = []
+        print(
+            "Normal click intercepted. "
+            "Trying JavaScript click..."
+        )
 
-    if control_href:
-        print("Call control href:", control_href)
-        if re.match(r"^(tel|sip|callto):", control_href, re.I):
-            dialed_candidates.append(digits_only(unquote(control_href)))
+        driver.execute_script(
+            "arguments[0].click();",
+            call_link
+        )
 
-    new_handles = list(set(driver.window_handles) - handles_before)
-    primary_handle = list(handles_before)[0] if handles_before else driver.current_window_handle
-    for handle in new_handles:
-        driver.switch_to.window(handle)
-        new_url = safe_current_url(driver)
-        print("New tab URL:", new_url)
-        if re.match(r"^(tel|sip|callto):", new_url, re.I):
-            dialed_candidates.append(digits_only(unquote(new_url)))
-    if new_handles and primary_handle in driver.window_handles:
-        driver.switch_to.window(primary_handle)
+    except WebDriverException as error:
 
-    current_url_after = safe_current_url(driver)
-    if current_url_after != url_before:
-        print("Redirected URL:", current_url_after)
-        if re.match(r"^(tel|sip|callto):", current_url_after, re.I) or digits_only(unquote(current_url_after)):
-            dialed_candidates.append(digits_only(unquote(current_url_after)))
+        return False, (
+            f"Unable to trigger the Call link: {error}"
+        )
 
-    dialpad_inputs = driver.find_elements(
-        By.XPATH,
-        "//input[@type='tel' "
-        "or contains(translate(@placeholder,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'dial') "
-        "or contains(translate(@aria-label,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'dial') "
-        "or contains(translate(@name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz'),'phone')]",
+    time.sleep(1)
+
+    if is_logged_out():
+
+        return False, (
+            "Clicking the Call link caused an unexpected logout."
+        )
+
+    return True, (
+        f"Call button clicked successfully. "
+        f"Call link contains the correct number: {TARGET_PHONE}."
     )
-    for field in dialpad_inputs:
+
+
+# ==========================================
+# STEP 6: VERIFY MICROSIP DIAL PAD
+# ==========================================
+
+def summarize_texts(texts, limit=12):
+    """Short, readable summary of scanned MicroSIP text."""
+    seen = []
+    for location, value in texts:
+        short = value.replace("\n", " ")[:80]
+        item = f"{location}={short!r}"
+        if item not in seen and location in ("WindowTitle", "Edit", "ComboBox", "Text"):
+            seen.append(item)
+    return ", ".join(seen[:limit]) if seen else "nothing readable"
+
+
+def verify_microsip_dialpad():
+
+    if Desktop is None:
+
+        return False, (
+            "pywinauto is not installed. "
+            "Install using: python -m pip install pywinauto"
+        )
+
+    print(
+        f"Waiting up to {MICROSIP_WAIT_SECONDS} seconds "
+        "for MicroSIP and checking protocol prompts..."
+    )
+
+    deadline = time.time() + MICROSIP_WAIT_SECONDS
+
+    last_texts = []
+    prompt_accepted = False
+    no_account = False
+
+    expected_digits = digits_only(TARGET_PHONE)[-MATCH_DIGITS:]
+
+    while time.time() < deadline:
+
         try:
-            if field.is_displayed():
-                value = field.get_attribute("value") or ""
-                if digits_only(value):
-                    print("Dial pad input value:", value)
-                    dialed_candidates.append(digits_only(value))
-        except StaleElementReferenceException:
-            continue
 
-    if CHECK_MICROSIP_WINDOW:
-        microsip_text = read_microsip_dial_field()
-        if microsip_text:
-            print("MicroSIP dial field:", microsip_text)
-            dialed_candidates.append(digits_only(microsip_text))
+            if not prompt_accepted:
+                prompt_accepted = try_accept_chrome_prompt()
 
-    # ==========================================
-    # STEP 9: VERIFY EXPECTED RESULT
-    # ==========================================
+            texts = read_microsip_texts()
 
-    print("\nStep 8: Verifying preloaded phone number...")
+            if texts:
 
-    screenshot_path = "TC-TEL-07_after_call_click.png"
-    driver.save_screenshot(screenshot_path)
-    print(f"Screenshot saved: {screenshot_path}")
+                last_texts = texts
 
-    if not dialed_candidates:
-        print("------------------------------------------")
-        print("Could not read the dialed number automatically.")
-        print("Check the MicroSIP window now and compare it with:", TARGET_PHONE)
-        print("------------------------------------------")
-        raise Exception(
-            "Unable to capture the number passed to the dialer "
-            "(no tel:/sip: link, redirect, or dial pad input detected)."
+                # 1) Number shown in an input field (Edit / ComboBox)?
+                for location, value in texts:
+
+                    if location not in ("Edit", "ComboBox"):
+                        continue
+
+                    if expected_digits and expected_digits in digits_only(value):
+
+                        print("MicroSIP number detected:", value)
+
+                        return True, (
+                            f"Correct phone number {TARGET_PHONE} "
+                            f"appears in MicroSIP ({location}: {value})."
+                        )
+
+                # 2) MicroSIP launched but has no SIP account?
+                if any(
+                    NO_ACCOUNT_TEXT in value.lower()
+                    for _, value in texts
+                ):
+                    no_account = True
+                    break
+
+        except Exception as error:
+
+            print(
+                "MicroSIP checking error:",
+                type(error).__name__,
+                str(error)
+            )
+
+        time.sleep(1.5)
+
+    # ---- MicroSIP is open but has no SIP account ----
+    if no_account:
+
+        dismiss_microsip_message()
+
+        if REQUIRE_SIP_ACCOUNT:
+
+            return False, (
+                "MicroSIP opened but has no SIP account configured, so it "
+                "cannot dial. Add an account (MicroSIP Menu > Add account) "
+                "and re-run."
+            )
+
+        return True, (
+            f"MicroSIP launched from the Call link for {TARGET_PHONE} "
+            "(callto link verified in Step 5). NOTE: MicroSIP has no SIP "
+            "account configured, so it could not place the call. Add an "
+            "account and set REQUIRE_SIP_ACCOUNT = True for strict "
+            "dial-pad verification."
         )
 
-    mismatches = [d for d in dialed_candidates if d != TARGET_PHONE]
+    # ---- Nothing matched ----
+    if not last_texts:
 
-    print("Expected number :", TARGET_PHONE)
-    print("Number(s) found :", ", ".join(dialed_candidates))
-
-    if mismatches:
-        raise Exception(
-            f"Wrong phone number sent to dialer. Expected {TARGET_PHONE}, "
-            f"got {', '.join(mismatches)}."
+        return False, (
+            "MicroSIP window was not found. Make sure MicroSIP is installed, "
+            "is registered as the 'callto' handler, and that Chrome's "
+            "'Open MicroSIP' prompt was allowed."
         )
 
-    print("------------------------------------------")
-    print("TEST PASSED: Dialer preloaded with the lead's phone number.")
-    print("------------------------------------------")
+    return False, (
+        f"MicroSIP did not display the expected number {TARGET_PHONE}. "
+        f"Scanned content: {summarize_texts(last_texts)}."
+    )
 
-except TimeoutException:
-    print("\nTC-TEL-07: TEST FAILED")
-    print("A required element did not appear in time.")
-    print("Current URL:", safe_current_url(driver))
+
+# ==========================================
+# TEST STEPS
+# ==========================================
+
+STEPS = [
+
+    (
+        "1. Login",
+        "Login",
+        "Log in with the telemarketer account.",
+        do_login,
+        True
+    ),
+
+    (
+        "2. Leads Page",
+        "Leads Page",
+        "Open Leads and confirm the list displays.",
+        open_leads_page,
+        True
+    ),
+
+    (
+        "3. Search Lead",
+        "Search Lead",
+        f"Search for '{LEAD_NAME}'.",
+        search_lead,
+        True
+    ),
+
+    (
+        "4. Phone Number",
+        "Phone Number",
+        f"Confirm the lead row shows {TARGET_PHONE}.",
+        verify_phone_in_row,
+        False
+    ),
+
+    (
+        "5. Call Button",
+        "Call Button",
+        "Click Call and confirm the dial link carries the lead's number.",
+        click_call_button,
+        True
+    ),
+
+    (
+        "6. MicroSIP Dial Pad",
+        "MicroSIP Dial Pad",
+        f"Confirm MicroSIP displays {TARGET_PHONE}.",
+        verify_microsip_dialpad,
+        True
+    )
+
+]
+
+
+# ==========================================
+# RUN TEST
+# ==========================================
+
+overall_result = "FAILED"
+
+try:
+
+    print("==========================================")
+    print("TC-WALD-14: CALL BUTTON")
+    print("==========================================")
+
+    print("\nTEST DATA")
+    print("Lead Name:", LEAD_NAME)
+    print("Lead Phone:", TARGET_PHONE)
+    print("Test Email:", EMAIL)
+
+    print("\nOpening application...")
+
+    driver.get(WEBSITE)
+
+    for (
+        step_name,
+        label,
+        description,
+        action,
+        stop_on_fail
+    ) in STEPS:
+
+        passed = run_step(
+            step_name,
+            label,
+            description,
+            action
+        )
+
+        if not passed and stop_on_fail:
+
+            print(
+                f"\nStopping: '{step_name}' failed. "
+                "Remaining steps skipped."
+            )
+
+            break
+
 
 except Exception as error:
-    print("\nTC-TEL-07: TEST FAILED")
-    print("Error type:", type(error).__name__)
-    print("Error details:", error)
+
+    print("\n==========================================")
+    print("TC-WALD-14: TEST CRASHED")
+    print("==========================================")
+
+    print(
+        "Error:",
+        type(error).__name__,
+        str(error)
+    )
+
+    try:
+
+        driver.save_screenshot(
+            "TC_WALD_14_error.png"
+        )
+
+    except Exception:
+        pass
+
 
 finally:
-    if PAUSE_BEFORE_QUIT:
-        try:
-            input("\nPress Enter to close the browser...")
-        except EOFError:
-            pass
+
+    overall_result = print_report()
+
     try:
+
+        input(
+            "\nPress Enter to close the browser..."
+        )
+
+    except EOFError:
+        pass
+
+    try:
+
         driver.quit()
+
     except WebDriverException:
         pass
+
+    print("Browser closed.")
+
+
+sys.exit(
+    0 if overall_result == "PASSED" else 1
+)
