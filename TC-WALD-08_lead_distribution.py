@@ -1,13 +1,16 @@
+import csv
+import time
+from datetime import datetime
+
 from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import (
     TimeoutException,
     ElementClickInterceptedException,
     WebDriverException,
 )
-import time
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
 
 # ==========================================
 # TC-WALD-08: VERIFY 10 ASSIGNED LEADS
@@ -16,13 +19,12 @@ import time
 #       on the telemarketer's dashboard without duplicates, overlaps, or missing entries.
 # ==========================================
 
-# TEST ACCOUNT CREDENTIALS (Designated Telemarketer Account)
-EMAIL = "delacruzjohncarlo313@gmail.com"
-PASSWORD = "ABCabc123!"
-
+TEST_ID = "TC_WALD_08"
+EMAIL = "gwynethmallari251@example.com"
+PASSWORD = "Password123!"
 URL = "https://sortrleaddistribution-client.onrender.com/"
 EXPECTED_LEAD_COUNT = 10
-ZOOM_LEVEL = 0.5  # 50% browser zoom
+ZOOM_LEVEL = 1.0  # 100% browser zoom
 
 # Locators (aligned with TC-WALD-08 and the lesson guide)
 ROW_SELECTOR = 'div[role="row"][data-rowindex]'
@@ -33,8 +35,82 @@ LEADS_MENU_XPATH = (
 )
 
 # ==========================================
+# TEST RECEIPT HELPERS
+# ==========================================
+
+CHECK_NAMES = [
+    "Login",
+    "Assigned Leads Section",
+    "Batch Check",
+]
+
+results = []  # list of (check name, status, detail)
+
+
+def record(name, status, detail=""):
+    results.append((name, status, detail))
+    print(f"[{status.upper()}] {name}" + (f" - {detail}" if detail else ""))
+
+
+def run_check(name, action):
+    """Run one check. Returns True if it passed, False if it failed."""
+    try:
+        action()
+        record(name, "Passed")
+        return True
+    except Exception as error:
+        reason = type(error).__name__
+        message = str(error).strip().splitlines()[0] if str(error).strip() else ""
+        record(name, "Failed", f"{reason}: {message}" if message else reason)
+        return False
+
+
+def print_receipt(started_at):
+    elapsed = time.time() - started_at
+    done = {name for name, _, _ in results}
+    for name in CHECK_NAMES:
+        if name not in done:
+            results.append((name, "Skipped", "Not run because an earlier check failed"))
+
+    passed = sum(1 for _, s, _ in results if s == "Passed")
+    failed = sum(1 for _, s, _ in results if s == "Failed")
+    skipped = sum(1 for _, s, _ in results if s == "Skipped")
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_name = f"{TEST_ID}_Report_{stamp}.csv"
+
+    with open(csv_name, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Test ID", "Check", "Status", "Detail"])
+        for name, status, detail in results:
+            writer.writerow([TEST_ID, name, status, detail])
+
+    line = "=" * 42
+    print()
+    print(line)
+    print("TEST RECEIPTS")
+    print(line)
+    for name, status, _ in results:
+        print(f"{status}: {name}")
+    print()
+    print(line)
+    print(f"COMPLETED IN: {elapsed:.1f}s")
+    print(line)
+    print(f"Total Checks: {len(results)}")
+    print(f"Passed: {passed}")
+    print(f"Failed: {failed}")
+    print(f"Skipped: {skipped}")
+    print(f"CSV Report: {csv_name}")
+    print(line)
+    print(f"OVERALL RESULT: {'PASSED' if failed == 0 and skipped == 0 else 'FAILED'}")
+    print(line)
+
+
+# ==========================================
 # CONFIGURE CHROME
 # ==========================================
+
+started_at = time.time()
 options = webdriver.ChromeOptions()
 options.add_argument("--start-maximized")
 options.add_argument("--disable-dev-shm-usage")
@@ -44,8 +120,6 @@ options.add_argument("--no-first-run")
 
 driver = webdriver.Chrome(options=options)
 wait = WebDriverWait(driver, 60)
-
-results = []
 
 
 def set_zoom(zoom_level=ZOOM_LEVEL):
@@ -71,16 +145,12 @@ def lead_summary(row):
     return " | ".join(parts[:3])
 
 
-try:
-    print()
-    print("==========================================")
-    print("TC-WALD-08: VERIFY 10 ASSIGNED LEADS")
-    print("==========================================")
+# ==========================================
+# CHECK FUNCTIONS
+# ==========================================
 
-    # ==========================================
-    # STEP 1: LOG IN USING DESIGNATED TELEMARKETER ACCOUNT
-    # ==========================================
-    print("\nStep 1: Opening application and logging in...")
+
+def check_login():
     driver.get(URL)
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     set_zoom()
@@ -102,20 +172,15 @@ try:
     )
     safe_click(login_button)
 
-    # Confirm redirect to Telemarketer dashboard
     wait.until(
         EC.visibility_of_element_located(
             (By.XPATH, "//*[normalize-space()='DASHBOARD']")
         )
     )
     set_zoom()
-    results.append(("Step 1: Login", "PASSED", "Redirected to Telemarketer dashboard."))
-    print("TEST PASSED: Redirected to Telemarketer dashboard.")
 
-    # ==========================================
-    # STEP 2: GO TO THE ASSIGNED LEADS SECTION
-    # ==========================================
-    print("\nStep 2: Navigating to Assigned Leads section...")
+
+def check_assigned_leads_section():
     leads_link = wait.until(EC.element_to_be_clickable((By.XPATH, LEADS_MENU_XPATH)))
     safe_click(leads_link)
 
@@ -128,14 +193,9 @@ try:
         )
     )
     set_zoom()
-    results.append(("Step 2: Assigned Leads", "PASSED", "Assigned Leads table is displayed."))
-    print("TEST PASSED: Assigned Leads table is displayed.")
 
-    # ==========================================
-    # STEP 3: VIEW AND CHECK DISTRIBUTED LEADS RECORD
-    # (DETAILS, UNIQUENESS, AND BATCH COUNT)
-    # ==========================================
-    print("\nStep 3: Checking lead details, uniqueness, and batch count...")
+
+def check_batch_leads():
     wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, ROW_SELECTOR)))
     time.sleep(2)  # let all rows finish rendering
 
@@ -170,56 +230,29 @@ try:
         )
 
     if problems:
-        detail_msg = " ".join(problems)
-        results.append(("Step 3: Batch Check", "FAILED", detail_msg))
-        raise Exception(detail_msg)
+        raise Exception(" ".join(problems))
 
-    results.append(
-        (
-            "Step 3: Batch Check",
-            "PASSED",
-            f"Precisely {actual_count} unique, properly formatted leads displayed.",
-        )
-    )
 
-    print("\n===================================")
-    print("TC-WALD-08 SUMMARY")
-    print("===================================")
-    for step_name, status, note in results:
-        print(f"{status:<8} | {step_name:<22} | {note}")
-    print("-----------------------------------")
-    print("TC-WALD-08: TEST PASSED")
-    print("===================================")
+# ==========================================
+# RUN THE TEST
+# ==========================================
 
-except TimeoutException:
-    print("\n==========================================")
-    print("TC-WALD-08: TEST FAILED")
-    print("A required element or table row did not appear in time.")
-    print("Current URL:", driver.current_url)
+steps = [
+    ("Login", check_login),
+    ("Assigned Leads Section", check_assigned_leads_section),
+    ("Batch Check", check_batch_leads),
+]
+
+try:
     print("==========================================")
-
-except WebDriverException as error:
-    if "invalid session id" in str(error).lower() or "disconnected" in str(error).lower():
-        print("-----------------------------------")
-        print("The Chrome window was closed or crashed during the test.")
-        print("Do not close the browser while the script is running.")
-        print("-----------------------------------")
-    else:
-        print("An unexpected error occurred:")
-        print(error)
-
-except Exception as error:
-    print("\n===================================")
-    print("TC-WALD-08 SUMMARY")
-    print("===================================")
-    for step_name, status, note in results:
-        print(f"{status:<8} | {step_name:<22} | {note}")
-    print("-----------------------------------")
-    print("TC-WALD-08: TEST FAILED")
-    print("Reason:", error)
-    print("===================================")
-
+    print(f"{TEST_ID}: VERIFY 10 ASSIGNED LEADS")
+    print("==========================================")
+    for step_name, step_action in steps:
+        if not run_check(step_name, step_action):
+            print("Current URL:", driver.current_url)
+            break
 finally:
+    print_receipt(started_at)
     input("\nPress Enter to close the browser...")
     try:
         driver.quit()

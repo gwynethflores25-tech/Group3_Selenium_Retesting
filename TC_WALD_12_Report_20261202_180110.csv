@@ -1,0 +1,10 @@
+Test ID,Check,Status,Detail
+TC_WALD_12,Login,Failed,TimeoutException: Message: 
+TC_WALD_12,Sent Emails Baseline,Skipped,Not run because an earlier check failed
+TC_WALD_12,Leads Page,Skipped,Not run because an earlier check failed
+TC_WALD_12,Search Lead,Skipped,Not run because an earlier check failed
+TC_WALD_12,Email Modal,Skipped,Not run because an earlier check failed
+TC_WALD_12,Subject Template,Skipped,Not run because an earlier check failed
+TC_WALD_12,Send Email,Skipped,Not run because an earlier check failed
+TC_WALD_12,New Sent Email Found,Skipped,Not run because an earlier check failed
+TC_WALD_12,Sent Email Content,Skipped,Not run because an earlier check failed

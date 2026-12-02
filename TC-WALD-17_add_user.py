@@ -15,9 +15,9 @@ EMAIL = "bsit3c@gmail.com"
 PASSWORD = "ABCabc123!"
 WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 
-FULLNAME = "Gwen Flores"
-EMAIL_USER = "gwen25@example.com"
-PASSWORD_USER = "Password12354!"
+FULLNAME = "Gwyneth Flores"
+EMAIL_USER = "gwynethmallari8@example.com"
+PASSWORD_USER = "Password123!"
 ROLE_USER = "Telemarketer"
 
 TYPING_DELAY = 0.2  # seconds per character in the search box

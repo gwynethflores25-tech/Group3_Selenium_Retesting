@@ -17,13 +17,13 @@ TEST_ID = "TC_WALD_06"
 EMAIL = "gwynethflores25@gmail.com"
 PASSWORD = "groupthree123"
 
-LEAD_NAME = "Wade, Dwayne."
+LEAD_NAME = "Cadiente, Jenzen"
 LEAD_TYPE = "Brewery"
 PHONE = "0412 345 678"
 STREET = "San Nicolas Street"
 CITY = "San Fernando"
 POSTCODE = "2000"
-LEAD_EMAIL = "wayne10@gmail.com"
+LEAD_EMAIL = "jayrich10123@gmail.com"
 
 # ==========================================
 # TEST RECEIPT HELPERS
