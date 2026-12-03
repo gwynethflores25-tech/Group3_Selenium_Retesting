@@ -15,16 +15,19 @@ from selenium.webdriver.support import expected_conditions as EC
 # ==========================================
 # TC-WALD-08: VERIFY 10 ASSIGNED LEADS
 # Module: Telemarketer Module - Update All Distribution of 10 Leads
-# Goal: Confirm that 10 leads are correctly assigned, distributed, and visible
-#       on the telemarketer's dashboard without duplicates, overlaps, or missing entries.
+
 # ==========================================
 
 TEST_ID = "TC_WALD_08"
-EMAIL = "gwynethmallari251@example.com"
+EMAIL = "gwynethmallari80@gmail.com"
 PASSWORD = "Password123!"
 URL = "https://sortrleaddistribution-client.onrender.com/"
 EXPECTED_LEAD_COUNT = 10
 ZOOM_LEVEL = 1.0  # 100% browser zoom
+
+# The website is slow (Render cold start), so every wait is 4 minutes.
+WAIT_TIMEOUT = 240       # seconds (4 minutes) for every element/page wait
+PAGE_LOAD_TIMEOUT = 240  # seconds (4 minutes) for the page to load
 
 # Locators (aligned with TC-WALD-08 and the lesson guide)
 ROW_SELECTOR = 'div[role="row"][data-rowindex]'
@@ -119,7 +122,8 @@ options.add_argument("--disable-extensions")
 options.add_argument("--no-first-run")
 
 driver = webdriver.Chrome(options=options)
-wait = WebDriverWait(driver, 60)
+driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
+wait = WebDriverWait(driver, WAIT_TIMEOUT)
 
 
 def set_zoom(zoom_level=ZOOM_LEVEL):
@@ -151,6 +155,7 @@ def lead_summary(row):
 
 
 def check_login():
+    print(f"(Waiting up to {WAIT_TIMEOUT}s per step in case the Render app is waking up)")
     driver.get(URL)
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     set_zoom()

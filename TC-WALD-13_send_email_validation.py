@@ -18,10 +18,9 @@ import re
 import time
 
 # ==========================================
-# SCENARIO 6: SEND AN EMAIL (NO EMAIL SENT)
+# SCENARIO 6: SEND AN EMAIL (EMPTY FIELDS)
 # ==========================================
-# The no-send guard is installed AFTER login and BEFORE opening the email modal.
-# Validation must be visibly detected to pass; a blocked request alone is NOT a pass.
+
 
 EMAIL = "delacruzjohncarlo313@gmail.com"
 PASSWORD = "ABCabc123!"
@@ -31,6 +30,15 @@ WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 FALLBACK_FROM = "delacruzjohncarlo313@gmail.com"
 FALLBACK_TO = "admin@romanoshotel.com.au"
 SAMPLE_MESSAGE = "Hello, this is an automated validation test message."
+
+# ==========================================
+# WAIT TIMES (seconds) - the website is slow, so these are generous
+# ==========================================
+LOGIN_TIMEOUT = 180        # login form + DASHBOARD (covers Render cold start)
+PAGE_LOAD_TIMEOUT = 180    # first page load
+ELEMENT_TIMEOUT = 60       # normal page elements (Leads page, search, modal, rows)
+SHORT_TIMEOUT = 3          # quick UI checks (field values, dropdown options)
+VALIDATION_TIMEOUT = 5     # wait for validation message after clicking Send
 
 results = []
 crashed = False
@@ -50,10 +58,11 @@ options.add_argument("--no-sandbox")
 options.page_load_strategy = "eager"
 
 driver = webdriver.Chrome(options=options)
-driver.set_page_load_timeout(60)
-login_wait = WebDriverWait(driver, 60)
-wait = WebDriverWait(driver, 25)
-short_wait = WebDriverWait(driver, 1)
+driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
+login_wait = WebDriverWait(driver, LOGIN_TIMEOUT)
+wait = WebDriverWait(driver, ELEMENT_TIMEOUT)
+short_wait = WebDriverWait(driver, SHORT_TIMEOUT)
+validation_wait = WebDriverWait(driver, VALIDATION_TIMEOUT)
 
 
 # ==========================================
@@ -227,7 +236,7 @@ def exit_email_modal():
         modal = None
         return True
 
-    def _closed(timeout=4):
+    def _closed(timeout=8):
         try:
             WebDriverWait(driver, timeout).until(lambda d: find_email_modal() is None)
             return True
@@ -814,7 +823,7 @@ def run_step(step_name, field_label, description, expected_fields=None, editable
             return False
 
     try:
-        short_wait.until(_validation_or_close)
+        validation_wait.until(_validation_or_close)
     except TimeoutException:
         pass
 
@@ -950,6 +959,7 @@ try:
     print(f"[{elapsed()}] === SCENARIO 6: SEND AN EMAIL (NO EMAIL SENT) ===")
 
     print(f"[{elapsed()}] Opening {WEBSITE}...")
+    print(f"(Waiting up to {LOGIN_TIMEOUT}s per login step in case the Render app is waking up)")
     driver.get(WEBSITE)
 
     print(f"[{elapsed()}] Waiting for email input...")

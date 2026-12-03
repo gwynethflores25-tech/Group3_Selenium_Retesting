@@ -16,8 +16,7 @@ from selenium.common.exceptions import (
 # ==========================================
 # TC-WALD-10: UPDATE LEAD WITH EMPTY REQUIRED FIELDS
 # Module: Telemarketer Module
-# Goal: Clearing a mandatory field on the update-lead form must trigger
-#       a validation error and must NOT save the lead.
+
 # ==========================================
 
 EMAIL = "delacruzjohncarlo313@gmail.com"
@@ -25,6 +24,10 @@ PASSWORD = "ABCabc123!"
 
 URL = "https://sortrleaddistribution-client.onrender.com/"
 CSV_REPORT_PATH = "TC_WALD_10_Report.csv"
+
+
+WAIT_TIMEOUT = 60
+PAGE_LOAD_TIMEOUT = 60
 
 # Valid baseline data
 VALID_DATA = {
@@ -138,7 +141,8 @@ options.add_argument("--force-device-scale-factor=1")
 options.page_load_strategy = "eager"
 
 driver = webdriver.Chrome(options=options)
-wait = WebDriverWait(driver, 30)
+driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
+wait = WebDriverWait(driver, WAIT_TIMEOUT)
 short_wait = WebDriverWait(driver, 6)
 
 
@@ -433,6 +437,7 @@ try:
     print("==========================================")
 
     print("\n1. Logging in as Telemarketer...")
+    print(f"(Waiting up to {WAIT_TIMEOUT}s per step in case the Render app is waking up)")
     current_check = "Login"
     driver.get(URL)
     wait.until(

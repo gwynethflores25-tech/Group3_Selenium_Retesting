@@ -16,7 +16,7 @@ PASSWORD = "ABCabc123!"
 WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 
 FULLNAME = "Gwyneth Flores"
-EMAIL_USER = "gwynethmallari8@example.com"
+EMAIL_USER = "gwynethmallari801@gmail.com"
 PASSWORD_USER = "Password123!"
 ROLE_USER = "Telemarketer"
 

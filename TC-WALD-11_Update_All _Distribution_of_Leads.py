@@ -18,7 +18,7 @@ import sys
 # ==========================================
 
 # TEST ACCOUNT (telemarketer with 10 assigned leads)
-EMAIL = "gwynethmallari25@example.com"
+EMAIL = "gwynethmallari80@gmail.com"
 PASSWORD = "Password123!"
 
 URL = "https://sortrleaddistribution-client.onrender.com/"
@@ -32,6 +32,13 @@ REMARKS = "Updated"
 
 ZOOM_LEVEL = 1.0  # 100% browser zoom
 WAIT_FOR_ENTER = False  # Set True for interactive local debugging
+
+# The website is slow (Render cold start), so the main waits are 10 minutes.
+WAIT_TIMEOUT = 600             # seconds (10 minutes) for every element/page wait
+PAGE_LOAD_TIMEOUT = 600        # seconds (10 minutes) for the page to load
+UPDATE_OVERLAY_TIMEOUT = 600   # seconds (10 minutes) for "Updating, please wait..." to finish
+SUBMIT_RESPONSE_TIMEOUT = 60   # seconds to see the app react to the UPDATE click
+                              
 
 # Lead rows in the table (header row has no data-rowindex)
 ROW_SELECTOR = 'div[role="row"][data-rowindex]'
@@ -62,7 +69,8 @@ options.add_argument("--disable-extensions")
 options.add_argument("--no-first-run")
 
 driver = webdriver.Chrome(options=options)
-wait = WebDriverWait(driver, 60)
+driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
+wait = WebDriverWait(driver, WAIT_TIMEOUT)
 
 update_results = []  # (lead_label, status, note)
 
@@ -360,7 +368,7 @@ def submit_and_wait():
 
     # Wait for the app to accept the update (or for the form to block it)
     try:
-        WebDriverWait(driver, 10).until(
+        WebDriverWait(driver, SUBMIT_RESPONSE_TIMEOUT).until(
             lambda d: d.find_elements(By.XPATH, UPDATING_XPATH)
             or page_is_not_found()
             or not dialog_is_open()
@@ -373,7 +381,7 @@ def submit_and_wait():
         return False, "The app did not respond to the UPDATE click."
 
     # Wait for the 'Updating, please wait...' overlay to finish
-    WebDriverWait(driver, 60).until(
+    WebDriverWait(driver, UPDATE_OVERLAY_TIMEOUT).until(
         EC.invisibility_of_element_located((By.XPATH, UPDATING_XPATH))
     )
     recovered = recover_if_broken_page()
@@ -398,6 +406,7 @@ try:
     # ==========================================
 
     print("\nLogging in...")
+    print(f"(Waiting up to {WAIT_TIMEOUT}s per step in case the Render app is waking up)")
     driver.get(URL)
     wait.until(lambda d: d.execute_script("return document.readyState") == "complete")
     set_zoom()

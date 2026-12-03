@@ -15,7 +15,7 @@ from selenium.common.exceptions import (
 )
 
 # ==========================================
-# TC 12 - SCENARIO 5: SEND AN EMAIL (USING SAVED TEMPLATE) + VERIFY EXACT SENT EMAIL
+# TC 12 - SCENARIO 5: SEND AN EMAIL 
 # ==========================================
 
 TEST_ID = "TC_WALD_12"
@@ -27,6 +27,10 @@ WEBSITE = "https://sortrleaddistribution-client.onrender.com/"
 
 # Set to the exact Subject you add in your templates (or leave "" to pick the first available)
 TARGET_SUBJECT = "Bulk Steel Supply & Priority Delivery Offer"
+
+
+LOGIN_TIMEOUT = 120      # seconds to wait for the login form and for the dashboard
+PAGE_LOAD_TIMEOUT = 120  # seconds to wait for the first page load
 
 # ==========================================
 # TEST RECEIPT HELPERS
@@ -121,8 +125,10 @@ options.add_argument("--force-device-scale-factor=1")
 options.page_load_strategy = "eager"
 
 driver = webdriver.Chrome(options=options)
+driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
 wait = WebDriverWait(driver, 30)
 short_wait = WebDriverWait(driver, 8)
+login_wait = WebDriverWait(driver, LOGIN_TIMEOUT)
 
 
 # ==========================================
@@ -577,15 +583,37 @@ ctx = {}
 
 def check_login():
     print("\n1. Opening application and logging in...")
+    print(f"(Waiting up to {LOGIN_TIMEOUT}s in case the Render app is waking up)")
     driver.get(WEBSITE)
-    wait.until(
-        EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
-    ).send_keys(EMAIL)
-    driver.find_element(By.CSS_SELECTOR, 'input[type="password"]').send_keys(PASSWORD)
+
+    try:
+        email_field = login_wait.until(
+            EC.visibility_of_element_located((By.CSS_SELECTOR, 'input[type="email"]'))
+        )
+    except TimeoutException:
+        raise Exception(
+            f"Login form did not appear within {LOGIN_TIMEOUT}s "
+            "(server may be down or still waking up)."
+        )
+
+    email_field.clear()
+    email_field.send_keys(EMAIL)
+    password_field = driver.find_element(By.CSS_SELECTOR, 'input[type="password"]')
+    password_field.clear()
+    password_field.send_keys(PASSWORD)
     driver.find_element(By.XPATH, "//button[normalize-space()='Log In']").click()
-    wait.until(
-        EC.visibility_of_element_located((By.XPATH, "//*[normalize-space()='DASHBOARD']"))
-    )
+
+    try:
+        login_wait.until(
+            EC.visibility_of_element_located(
+                (By.XPATH, "//*[normalize-space()='DASHBOARD']")
+            )
+        )
+    except TimeoutException:
+        raise Exception(
+            f"DASHBOARD did not appear within {LOGIN_TIMEOUT}s after clicking Log In "
+            "(backend slow/down, wrong credentials, or the dashboard label changed)."
+        )
     print("Login successful.")
 
 
